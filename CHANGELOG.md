@@ -12,6 +12,7 @@
 
 ### Fixed
 
+- The miyapad server only answers names that point at it: `localhost`, the loopback addresses, the host you bound with `--host`, and anything in the new `--allowedHosts`. It also stopped sending CORS headers. Before, a page on another site could aim its own domain at `127.0.0.1` and read your sessions, or add a plugin that then ran in your browser. If you reach Miyapad through a name it doesn't know, such as a reverse proxy or a mesh hostname, list it with `--allowedHosts`
 - Unified corner rounding across modals, menus, tooltips, and toolbar buttons
 - The server no longer crashes if the AI backend drops the connection mid-generation while proxying a stream
 
