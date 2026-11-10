@@ -4,7 +4,7 @@
 
 ### Added
 
-- Plugins: import a `.js` file in Preferences → Plugins and switch it on, and it runs each time Miyapad starts. A plugin can change the prompt right before it's sent, see each generation's text, add commands to the quick switcher, and save its own data. Plugins have full access to Miyapad, including your API keys and sessions, so only install ones you trust. A plugin that isn't made for your Miyapad version is switched off after an update until you switch it back on. If a plugin breaks Miyapad, add `?safe` to the address, or use "Reload without plugins" on the crash screen, to start without any
+- Plugins: import a `.js` file in Preferences → Plugins and switch it on, and it runs each time Miyapad starts. A plugin can change the prompt right before it's sent, see each generation's text, add commands to the quick switcher, read or change Miyapad's settings while it runs, and save its own data. Plugins have full access to Miyapad, including your API keys and sessions, so only install ones you trust. A plugin that isn't made for your Miyapad version is switched off after an update until you switch it back on. If a plugin breaks Miyapad, add `?safe` to the address, or use "Reload without plugins" on the crash screen, to start without any
 
 ### Fixed
 
