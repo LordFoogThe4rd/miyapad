@@ -12,6 +12,7 @@
 
 ### Changed
 
+- Redesigned each plugin entry in Preferences → Plugins as a card with icon buttons for settings and an overflow menu (`⋮`) holding update checks, Clear data, Delete, and compatibility details; compatibility only appears beside the version number on the card when there is a mismatch or missing requirement
 - Redesigned the editor action buttons (Preferences, Search & Replace, Markdown Mode, Take Screenshot) into a grouped toolbar: a vertical gutter rail outside the right edge of the prompt on desktop (keeping the width-resize edge clear) that switches to a fixed-height top bar with the session title on narrow and mobile screens, with separate button groups for plugins
 
 ### Fixed
