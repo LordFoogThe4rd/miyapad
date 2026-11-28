@@ -23,7 +23,7 @@ export function InputBox({
 	onValueChange,
 	children,
 	...props
-}: InputBoxProps & Omit<React.InputHTMLAttributes<HTMLInputElement>, 'value' | 'type' | 'onChange' | 'children' | 'inputMode'> & { inputmode?: string }) {
+}: InputBoxProps & Omit<React.InputHTMLAttributes<HTMLInputElement>, 'value' | 'type' | 'onChange' | 'children'>) {
 	return html`
 		<label className="InputBox ${tooltip ? 'tooltip' : ''}">
 			${label}
@@ -36,15 +36,14 @@ export function InputBox({
 					size="1"
 					onChange=${(e: React.ChangeEvent<HTMLInputElement>) => {
 						const target = e.target;
-						let value = type === 'number' ? target.valueAsNumber : target.value;
-						if (props.inputmode === 'numeric') {
-							props.pattern = '^-?[0-9]*$';
-							if (value && !isNaN(+value))
-								value = +target.value;
-						}
-						if (props.pattern && !new RegExp(props.pattern).test(String(value)))
+						const isNumeric = type !== 'number' && props.inputMode === 'numeric';
+						const pattern = props.pattern ?? (isNumeric ? '^-?[0-9]*$' : undefined);
+						if (pattern && !new RegExp(pattern).test(target.value))
 							return;
-						onValueChange(value);
+						let nextValue: string | number = type === 'number' ? target.valueAsNumber : target.value;
+						if (isNumeric && target.value && !isNaN(+target.value))
+							nextValue = +target.value;
+						onValueChange(nextValue);
 					}}
 					...${props}/>
 				${children}

@@ -63,4 +63,14 @@ describe('useSessionState', () => {
 		expect(result.current[0]).toEqual(initial);
 		expect(result.current[0]).not.toBe(initial);
 	});
+
+	it('coerces numeric strings saved in older sessions when the initial state is a number', () => {
+		const session = new FakeSession({ maxPredictTokens: '100' });
+		const { result } = renderHook(() => useSessionState(session, 'maxPredictTokens', -1));
+		expect(result.current[0]).toBe(100);
+
+		session.props = { maxPredictTokens: '256' };
+		act(() => { session.dispatchEvent(new Event('sessionchange')); });
+		expect(result.current[0]).toBe(256);
+	});
 });

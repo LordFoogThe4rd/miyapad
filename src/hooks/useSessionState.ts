@@ -1,9 +1,17 @@
 import { useEffect, useMemo, useState, type Dispatch, type SetStateAction } from 'react';
 
+function coerceSavedState<T>(saved: T | undefined, initialState: T): T | undefined {
+	if (typeof initialState === 'number' && typeof saved === 'string' && saved.trim() !== '') {
+		const num = Number(saved);
+		if (Number.isFinite(num)) return num as T;
+	}
+	return saved;
+}
+
 export function useSessionState<T>(sessionStorage: any, name: string, initialState: T): [T, Dispatch<SetStateAction<T>>] {
 	const savedState = useMemo<T | undefined>(() => {
 		try {
-			return sessionStorage.getProperty(name);
+			return coerceSavedState(sessionStorage.getProperty(name), initialState);
 		} catch (e: unknown) {
 			console.warn(`Failed to retrieve session state for ${name}:`, e);
 			return undefined;
@@ -18,7 +26,7 @@ export function useSessionState<T>(sessionStorage: any, name: string, initialSta
 			return JSON.parse(JSON.stringify(value));
 		}
 		function onSessionChange() {
-			setValue(sessionStorage.getProperty(name) ?? deepCopy(initialState));
+			setValue(coerceSavedState(sessionStorage.getProperty(name), initialState) ?? deepCopy(initialState));
 		}
 
 		sessionStorage.addEventListener('sessionchange', onSessionChange);

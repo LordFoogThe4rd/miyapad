@@ -117,7 +117,7 @@ export interface InputBoxProps {
   readOnly?: boolean;
   disabled?: boolean;
   placeholder?: string;
-  inputmode?: string;
+  inputMode?: string;
   pattern?: string;
 }
 
