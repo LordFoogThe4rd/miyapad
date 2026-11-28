@@ -1,6 +1,6 @@
 # Changelog
 
-## [???] - unreleased
+## [2.10.0] - 2026-11-29
 
 ### Added
 
@@ -29,6 +29,7 @@
 - Ctrl+R, Ctrl+E, Ctrl+F and Ctrl+P now work with Caps Lock on
 - Screen readers now name the quick switcher's search box. As you move through its results with the arrow keys, they say which one is highlighted and whether it is greyed out
 - Replace All in Search & Replace now turns only the replaced text into your own text. Before, everything from the first match to the last became your text, so replacing the `'` around `'token'` with `"` lost the model's tokens in between, along with their probabilities
+- Typing a number into Seed, Max Context Length or Max Predict Tokens no longer saves it as text, which caused strict APIs such as DeepSeek to reject requests with a JSON type error. Existing sessions that already saved those fields as text are fixed on load
 
 ## [2.9.0] - 2026-09-24
 
