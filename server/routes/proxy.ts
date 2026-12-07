@@ -98,11 +98,16 @@ export default function(app: Express): void {
                 maxRedirects: 0,
             });
 
+            const upstream = response.data as Readable;
             res.set(response.headers as Record<string, string>);
-            (response.data as Readable).pipe(res);
+            upstream.on('error', () => {
+                if (res.headersSent) res.destroy();
+                else res.status(502).json({ error: 'Error reading from target server.' });
+            });
+            upstream.pipe(res);
 
             res.on('close', () => {
-                (response.data as Readable).destroy();
+                upstream.destroy();
             });
         } catch (e: unknown) {
             if (axios.isAxiosError(e) && e.response) {

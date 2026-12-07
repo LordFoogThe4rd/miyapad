@@ -202,6 +202,21 @@ describe('proxy handlers', () => {
         await vi.waitFor(() => expect(hungUp).toBe(true));
     });
 
+    it('survives when the target drops the connection mid-stream', async () => {
+        answer = (req, res) => {
+            res.setHeader('Content-Type', 'text/event-stream');
+            res.write('data: 1\n\n');
+            setTimeout(() => res.socket!.destroy(), 20);
+        };
+        const res = await call('/proxy/v1/completions', { method: 'POST', body: {} });
+        await expect(res.text()).rejects.toThrow();
+
+        answer = (req, res) => { res.json({ ok: true }); };
+        const next = await call('/proxy/v1/models');
+        expect(next.status).toBe(200);
+        expect(await next.json()).toEqual({ ok: true });
+    });
+
     it('forwards a GET query and answers with the target\'s body', async () => {
         answer = (req, res) => { res.json({ models: ['a'] }); };
         const res = await call('/proxy/v1/models?limit=5');
