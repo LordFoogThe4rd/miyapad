@@ -211,7 +211,7 @@ button.switch[aria-checked="true"] .switch-thumb {
 
 .InputSlider-container input[type="range"]::-ms-fill-lower {
 	background: var(--color-bg-input-2);
-	border-radius: 5px 5px 0 0;
+	border-radius: 2px 2px 0 0;
 }
 
 .InputSlider-container input[type="range"]::-ms-fill-upper {

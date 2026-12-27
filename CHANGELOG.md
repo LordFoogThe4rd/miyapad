@@ -18,6 +18,7 @@
 
 ### Fixed
 
+- Plugin cards, menus, toolbar buttons, tooltips, and dialogs now use consistent corner rounding across the UI
 - The server no longer crashes if the AI backend drops the connection mid-generation while proxying a stream
 
 ## [2.10.0] - 2026-11-29

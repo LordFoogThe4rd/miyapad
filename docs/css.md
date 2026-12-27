@@ -74,3 +74,4 @@ Themes are injected at runtime through a custom CSS injector element, and can ov
 - Class names use kebab-case.
 - Avoid `!important`. Use specificity or utility classes instead.
 - Use `overflow-wrap` rather than `word-break` for text wrapping; `word-break: break-word` is deprecated.
+- Follow the corner-radius scale: `2px` for buttons and form controls, `3px` for small tags and close buttons, `4px` for cards, boxes, menus, notices, and popovers, `5px` for modals and top-level panels, and `50%` / `999px` for circular thumbs and pill switches.
