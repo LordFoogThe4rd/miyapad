@@ -5,10 +5,10 @@
   "scripts": {
     "prestart": "node scripts/write-version.mjs",
     "start": "parcel",
-    "clean": "rm -rf dist .parcel-cache",
+    "clean": "node -e \"for (const p of ['dist', '.parcel-cache']) require('fs').rmSync(p, { recursive: true, force: true })\"",
     "prebuild": "node scripts/write-version.mjs && npm run clean",
     "build": "parcel build miyapad.html --no-cache",
-    "postbuild": "node scripts/inline-dist.mjs && rm -rf .parcel-cache",
+    "postbuild": "node scripts/inline-dist.mjs && node -e \"require('fs').rmSync('.parcel-cache', { recursive: true, force: true })\"",
     "build:dist": "npm run build && cd server && npm run build:dist",
     "test": "vitest run",
     "test:watch": "vitest",
