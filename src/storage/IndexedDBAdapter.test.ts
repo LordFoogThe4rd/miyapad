@@ -151,6 +151,48 @@ describe('IndexedDBAdapter', () => {
 			checkDb.closeAll();
 		}
 	});
+
+	it('waits for in-flight plugin delete before snapshotting so a failed import does not restore the deleted value', async () => {
+		const pDb = new PluginDatabase();
+		await pDb.dbFor('notes', '').set('greeting', 'before');
+		pDb.closeAll();
+
+		// Pause the delete inside indexedDB.databases() after it has already passed the import lock.
+		const origDatabases = indexedDB.databases.bind(indexedDB);
+		let enteredDatabases!: () => void;
+		const databasesEntered = new Promise<void>(resolve => { enteredDatabases = resolve; });
+		let resumeDatabases!: () => void;
+		const databasesGate = new Promise<void>(resolve => { resumeDatabases = resolve; });
+
+		const dbSpy = vi.spyOn(indexedDB, 'databases').mockImplementationOnce(async () => {
+			enteredDatabases();
+			await databasesGate;
+			return origDatabases();
+		});
+		const openSpy = vi.spyOn(adapter, 'openDatabase').mockRejectedValueOnce(new Error('main db failed'));
+
+		const deletePromise = pDb.dbFor('notes', '').delete('greeting');
+		await databasesEntered;
+
+		const importPromise = adapter.importDatabase({
+			'plugin:notes': [{ key: '/greeting', value: 'imported' }],
+		});
+		// Let importDatabase reach the lock drain while delete is still paused.
+		await Promise.resolve();
+		await Promise.resolve();
+
+		resumeDatabases();
+		await deletePromise;
+		await expect(importPromise).rejects.toThrow('main db failed');
+
+		dbSpy.mockRestore();
+		openSpy.mockRestore();
+		try {
+			expect(await pDb.dbFor('notes', '').get('greeting')).toBeUndefined();
+		} finally {
+			pDb.closeAll();
+		}
+	});
 });
 
 describe('IndexedDBAdapter upgrade from version 8', () => {

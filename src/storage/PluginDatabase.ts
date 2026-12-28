@@ -105,14 +105,21 @@ function transactionAbortError(tx: IDBTransaction): Error {
 }
 
 let importLockQueue: Promise<void> = Promise.resolve();
+const activePluginOps = new Set<Promise<void>>();
 
 /**
  * Serializes full-database import/rollback operations against all `PluginDatabase` operations
- * so concurrent plugin writes cannot interleave with snapshot or rollback.
+ * so concurrent or already in-flight plugin writes cannot interleave with snapshot or rollback.
  */
 export function withPluginImportLock<T>(work: () => Promise<T>): Promise<T> {
 	const prev = importLockQueue;
-	const run = prev.then(work, work);
+	const runAfterDrain = async (): Promise<T> => {
+		while (activePluginOps.size > 0) {
+			await Promise.all([...activePluginOps]);
+		}
+		return work();
+	};
+	const run = prev.then(runAfterDrain, runAfterDrain);
 	importLockQueue = run.then(() => undefined, () => undefined);
 	return run;
 }
@@ -254,16 +261,23 @@ export class PluginDatabase {
 
 	#enqueue<T>(id: string, work: () => Promise<T>): Promise<T> {
 		const prev = this.#queues.get(id) ?? Promise.resolve();
-		const run = prev.then(
-			async () => {
-				await importLockQueue;
-				return work();
-			},
-			async () => {
-				await importLockQueue;
-				return work();
-			},
-		);
+		const runWork = async (): Promise<T> => {
+			while (true) {
+				const currentLock = importLockQueue;
+				await currentLock;
+				if (currentLock === importLockQueue) break;
+			}
+			let release!: () => void;
+			const token = new Promise<void>(resolve => { release = resolve; });
+			activePluginOps.add(token);
+			try {
+				return await work();
+			} finally {
+				activePluginOps.delete(token);
+				release();
+			}
+		};
+		const run = prev.then(runWork, runWork);
 		this.#queues.set(id, run.then(() => undefined, () => undefined));
 		return run;
 	}
