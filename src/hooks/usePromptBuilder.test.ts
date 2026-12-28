@@ -230,6 +230,33 @@ describe('memory, author\'s note and context order', () => {
 		expect(outAfter.finalPromptText.length).toBeLessThanOrEqual(budget);
 		expect(outAfter.finalPromptText).toBe(`A\n${'y'.repeat(budget - 2)}`);
 	});
+
+	it('includes the author\'s note in prompt truncation when prompt and note are longer', () => {
+		const contextLength = 10;
+		const budget = Math.round(contextLength * defaultPresets.tokenRatio);
+		const authorNote = 'A'.repeat(10);
+		pluginContext.forPlugin('test').setInjection('pre', { position: 'before', text: 'x'.repeat(budget) });
+
+		const out = setup('p'.repeat(50), {
+			contextLength,
+			memoryTokens: { contextOrder: '{prompt}', prefix: '', text: '', suffix: '' },
+			authorNoteTokens: { prefix: '', text: authorNote, suffix: '' },
+			authorNoteDepth: 0,
+		});
+		expect(out.finalPromptText.length).toBeLessThanOrEqual(budget);
+		expect(out.finalPromptText).toBe(`${'x'.repeat(budget - authorNote.length - 1)}\n${authorNote}`);
+
+		pluginContext.clear();
+		pluginContext.forPlugin('test').setInjection('post', { position: 'after', text: 'y'.repeat(budget) });
+		const outAfter = setup('p'.repeat(50), {
+			contextLength,
+			memoryTokens: { contextOrder: '{prompt}', prefix: '', text: '', suffix: '' },
+			authorNoteTokens: { prefix: '', text: authorNote, suffix: '' },
+			authorNoteDepth: 0,
+		});
+		expect(outAfter.finalPromptText.length).toBeLessThanOrEqual(budget);
+		expect(outAfter.finalPromptText).toBe(`${authorNote}\n${'y'.repeat(budget - authorNote.length - 1)}`);
+	});
 });
 
 describe('template placeholders', () => {

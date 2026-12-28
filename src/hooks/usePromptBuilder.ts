@@ -284,7 +284,7 @@ export function usePromptBuilder() {
 			: 0;
 
 		// prompt length estimation
-		const additionalContext = persistentContextChars + beforeExtra + depthChars + afterExtra;
+		const additionalContext = persistentContextChars + authorNoteChars + beforeExtra + depthChars + afterExtra;
 		const estimatedContextStart = Math.round(
 			expandedPromptText.length - contextLength * defaultPresets.tokenRatio + additionalContext) + 1;
 
