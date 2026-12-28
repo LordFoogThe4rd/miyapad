@@ -293,6 +293,35 @@ describe('createPluginGenerate (miyapad.generate)', () => {
 		]);
 	});
 
+	it('does not truncate or split plain prompts containing marker-like text under the Phi 2 template', async () => {
+		const generate = createPluginGenerate({
+			getSettings: () => makeSettings({
+				endpointAPI: API_OPENAI_COMPAT,
+				useChatAPI: true,
+				selectedTemplate: 'Phi 2',
+			}),
+			connectionStorage: { connections: {} },
+			samplerPresetStorage: { presets: {} },
+			sessionStorage: { proxyEndpoint: undefined },
+			isMiyapadEndpoint: false,
+		});
+
+		api.chatCompletion.mockImplementation(yieldChunks({ content: 'Done.' }));
+		await generate({ prompt: 'Input and output: plain text.' });
+		expect(api.chatCompletion.mock.calls[0][0].messages).toEqual([
+			{ role: 'user', content: 'Input and output: plain text.' },
+		]);
+
+		// Prompts that actually start with template markers still convert into chat messages.
+		api.chatCompletion.mockImplementation(yieldChunks({ content: 'Hi.' }));
+		await generate({ prompt: '\nInstruct: Hello\nOutput: Hi\nInstruct: Next\nOutput: ' });
+		expect(api.chatCompletion.mock.calls[1][0].messages).toEqual([
+			{ role: 'user', content: 'Hello' },
+			{ role: 'assistant', content: 'Hi' },
+			{ role: 'user', content: 'Next' },
+		]);
+	});
+
 	it('deletes the submitted AI Horde task when aborted after queue_init', async () => {
 		const generate = createPluginGenerate({
 			getSettings: () => makeSettings({

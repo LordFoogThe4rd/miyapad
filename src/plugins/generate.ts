@@ -2,7 +2,7 @@ import { API_AI_HORDE, API_DEEPSEEK, API_LLAMA_CPP, API_OPENAI_COMPAT } from '..
 import { defaultPresets } from '../defaults/presets';
 import { aiHordeAbortCompletion } from '../api/aihorde';
 import { convertChatToJSON, streamGeneration, type GenerationRequestConfig } from '../api/request';
-import { createLenientPrefixRegex, createLenientRegex } from '../utils/regex';
+import { createLenientPrefixRegex } from '../utils/regex';
 import type { ConnectionStorage } from '../storage/ConnectionStorage';
 import type { SamplerPresetStorage } from '../storage/SamplerPresetStorage';
 import type { SessionStorage } from '../storage/SessionStorage';
@@ -44,16 +44,14 @@ function parseStoppingStrings(raw: string | undefined): string[] {
 	}
 }
 
-function hasTemplateMarkers(prompt: string, template: { sysPre?: string; instPre?: string; instSuf?: string }): boolean {
+function hasTemplateMarkers(prompt: string, template: { sysPre?: string; instPre?: string }): boolean {
 	const trimmed = prompt.trimStart();
 	const unescape = (value: string | undefined) => (value ?? '').replace(/\\n/g, '\n');
 	const sysPre = unescape(template.sysPre);
 	const instPre = unescape(template.instPre);
-	const instSuf = unescape(template.instSuf);
 
 	if (sysPre && createLenientPrefixRegex(sysPre).test(trimmed)) return true;
-	if (instPre && (createLenientPrefixRegex(instPre).test(trimmed) || createLenientRegex(instPre).test(trimmed))) return true;
-	if (instSuf && createLenientRegex(instSuf).test(trimmed)) return true;
+	if (instPre && createLenientPrefixRegex(instPre).test(trimmed)) return true;
 	return false;
 }
 
