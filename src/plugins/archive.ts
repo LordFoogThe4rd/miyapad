@@ -4,6 +4,8 @@ import { ManifestValidationError, parseManifest } from './manifest';
 export const MAX_ARCHIVE_BYTES = 10 * 1024 * 1024;
 export const MAX_DECOMPRESSED_BYTES = 20 * 1024 * 1024;
 export const MAX_ENTRY_BYTES = 2 * 1024 * 1024;
+/** 1 KB of compressed DEFLATE input expands to at most ~1 MB per push (1032:1 theoretical max). */
+const UNZIP_CHUNK_BYTES = 1024;
 
 const ALLOWED_ENTRIES = new Set(['manifest.json', 'main.js', 'CHANGELOG.md']);
 const AsyncFunction = (async () => {}).constructor as new (...args: string[]) => (...args: unknown[]) => Promise<unknown>;
@@ -135,7 +137,10 @@ export function parsePluginArchive(bytes: Uint8Array): ParsedPluginArchive {
 	};
 
 	try {
-		unzipper.push(bytes, true);
+		for (let offset = 0; offset < bytes.byteLength && !streamError; offset += UNZIP_CHUNK_BYTES) {
+			const end = Math.min(offset + UNZIP_CHUNK_BYTES, bytes.byteLength);
+			unzipper.push(bytes.subarray(offset, end), end === bytes.byteLength);
+		}
 	} catch (e) {
 		if (e instanceof PluginArchiveError) throw e;
 		throw new PluginArchiveError('not-zip', 'Could not read .miyaplugin zip archive');

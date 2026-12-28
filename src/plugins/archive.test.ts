@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest';
-import { strToU8, zipSync } from 'fflate';
+import { describe, expect, it, vi } from 'vitest';
+import { strToU8, Unzip, zipSync } from 'fflate';
 import { MAX_ARCHIVE_BYTES, MAX_ENTRY_BYTES, parsePluginArchive, PluginArchiveError } from './archive';
 
 const validManifest = JSON.stringify({
@@ -100,21 +100,34 @@ describe('parsePluginArchive', () => {
 			expect.objectContaining({ kind: 'decompressed-too-large' }),
 		);
 
-		// Spoofed uncompressed size (1 byte declared, > 2 MB actual DEFLATE output) must still abort.
+		// Spoofed uncompressed size (1 byte declared, 50 MB actual DEFLATE output) must abort early
+		// after pushing only a few bounded compressed chunks rather than decompressing the whole entry.
+		const targetSize = 50 * 1024 * 1024;
 		const spoofed = zipSync({
 			'manifest.json': strToU8(validManifest),
-			'main.js': new Uint8Array(MAX_ENTRY_BYTES + 1024).fill(0x20),
+			'main.js': new Uint8Array(targetSize).fill(0x20),
 		}, { level: 9 });
 		const view = new DataView(spoofed.buffer, spoofed.byteOffset, spoofed.byteLength);
-		const targetSize = MAX_ENTRY_BYTES + 1024;
 		for (let i = 0; i <= spoofed.byteLength - 4; i++) {
 			if (view.getUint32(i, true) === targetSize) {
 				view.setUint32(i, 1, true);
 			}
 		}
-		expect(() => parsePluginArchive(spoofed)).toThrowError(
-			expect.objectContaining({ kind: 'entry-too-large' }),
-		);
+		const pushSpy = vi.spyOn(Unzip.prototype, 'push');
+		try {
+			expect(() => parsePluginArchive(spoofed)).toThrowError(
+				expect.objectContaining({ kind: 'entry-too-large' }),
+			);
+			const totalChunks = Math.ceil(spoofed.byteLength / 1024);
+			expect(totalChunks).toBeGreaterThan(20);
+			expect(pushSpy.mock.calls.length).toBeLessThan(10);
+			for (const [pushedChunk, isFinal] of pushSpy.mock.calls) {
+				expect(pushedChunk.byteLength).toBeLessThanOrEqual(1024);
+				expect(isFinal).toBe(false);
+			}
+		} finally {
+			pushSpy.mockRestore();
+		}
 	});
 
 	it('catches static import and export in main.js with a bundle hint', () => {
