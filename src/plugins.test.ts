@@ -350,6 +350,24 @@ describe('runPlugins', () => {
 		expect(c.ran).toBe(false);
 	});
 
+	it('skips every plugin without running the first when control.skip is already resolved', async () => {
+		const a = { ran: false };
+		const b = { ran: false };
+		const plugins = {
+			a: makeRecord('a', { code: 'miyapad.ran = true' }),
+			b: makeRecord('b', { code: 'miyapad.ran = true' }),
+		};
+		const result = await runPlugins(
+			plugins,
+			['a', 'b'],
+			id => (id === 'a' ? a : b),
+			{ skip: Promise.resolve() },
+		);
+		expect(result).toEqual({ errors: {}, timedOut: [], skipped: ['a', 'b'] });
+		expect(a.ran).toBe(false);
+		expect(b.ran).toBe(false);
+	});
+
 	it('reports each plugin display name as it starts', async () => {
 		const seen: [string, number, number][] = [];
 		const plugins = {

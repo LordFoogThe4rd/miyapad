@@ -348,7 +348,10 @@ export async function runPlugins(
 		return SKIPPED;
 	});
 	for (const [index, id] of ordered.entries()) {
-		if (isSkipped || (skipPromise && await Promise.race([skipPromise, Promise.resolve()]) === SKIPPED)) {
+		if (skipPromise && !isSkipped) {
+			await Promise.resolve();
+		}
+		if (isSkipped) {
 			skipped.push(...ordered.slice(index));
 			break;
 		}
