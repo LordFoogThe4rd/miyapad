@@ -270,30 +270,24 @@ export class IndexedDBAdapter {
 			const pluginData = data && typeof data === 'object' ? (data as Record<string, unknown>) : null;
 			const pluginIds = pluginData
 				? Object.keys(pluginData)
-					.filter(key => key.startsWith('plugin:'))
+					.filter(key => key.startsWith('plugin:') && Array.isArray(pluginData[key]))
 					.map(key => key.slice('plugin:'.length))
 				: [];
 
 			// Snapshot and restore only the plugin containers present in the import payload before
 			// mutating the main database, while holding the import lock so plugin writes cannot interleave.
+			// If snapshotting any target container fails, abort before writing any container or main store.
 			let previousContainers: Record<string, { key: IDBValidKey; value: unknown }[]> | null = null;
 			if (pluginData && pluginIds.length > 0) {
-				try {
-					const existing = await exportPluginContainers(pluginIds, { onlyKnown: true });
-					previousContainers = {};
-					for (const id of pluginIds) {
-						previousContainers[`plugin:${id}`] = existing[`plugin:${id}`] ?? [];
-					}
-				} catch {
-					// Let importPluginContainers surface the container error cleanly before main writes.
-					previousContainers = null;
+				const existing = await exportPluginContainers(pluginIds, { onlyKnown: true });
+				previousContainers = {};
+				for (const id of pluginIds) {
+					previousContainers[`plugin:${id}`] = existing[`plugin:${id}`] ?? [];
 				}
 				try {
 					await importPluginContainers(pluginData);
 				} catch (err) {
-					if (previousContainers) {
-						await importPluginContainers(previousContainers).catch(() => {});
-					}
+					await importPluginContainers(previousContainers).catch(() => {});
 					throw err;
 				}
 			}

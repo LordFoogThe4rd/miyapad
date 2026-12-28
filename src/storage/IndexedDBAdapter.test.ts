@@ -123,6 +123,34 @@ describe('IndexedDBAdapter', () => {
 			checkDb.closeAll();
 		}
 	});
+
+	it('aborts importDatabase without modifying other plugin containers or main stores if snapshotting a container fails', async () => {
+		await adapter.saveToDatabase(db, 'Sessions', 1, { prompt: 'original' });
+		const pDb = new PluginDatabase();
+		await pDb.dbFor('alpha', '').set('greeting', 'original');
+		pDb.closeAll();
+
+		// Create a broken plugin container database missing the "kv" object store.
+		await new Promise<void>((resolve, reject) => {
+			const req = indexedDB.open('miyapad-plugin-broken', 1);
+			req.onsuccess = () => { req.result.close(); resolve(); };
+			req.onerror = () => reject(req.error);
+		});
+
+		await expect(adapter.importDatabase({
+			Sessions: [{ key: 1, value: { prompt: 'overwritten' } }],
+			'plugin:alpha': [{ key: '/greeting', value: 'overwritten' }],
+			'plugin:broken': [{ key: '/x', value: 1 }],
+		})).rejects.toThrow(/missing the "kv" object store/);
+
+		expect(await adapter.loadAllFromDatabase(db, 'Sessions')).toEqual({ 1: { prompt: 'original' } });
+		const checkDb = new PluginDatabase();
+		try {
+			expect(await checkDb.dbFor('alpha', '').get('greeting')).toBe('original');
+		} finally {
+			checkDb.closeAll();
+		}
+	});
 });
 
 describe('IndexedDBAdapter upgrade from version 8', () => {
