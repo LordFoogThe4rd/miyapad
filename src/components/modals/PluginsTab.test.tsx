@@ -255,7 +255,7 @@ describe('PluginsTab', () => {
 				active -= 1;
 				if (url.endsWith('/p1.miyaplugin')) {
 					resolve(new Response(makeZipBytes({
-						'manifest.json': JSON.stringify({ id: 'p1', name: 'One', version: '1.0.0' }),
+						'manifest.json': JSON.stringify({ id: 'p1', name: 'One', version: '1.0.0', order: 1 }),
 						'main.js': 'same',
 					})));
 				} else if (url.endsWith('/p2.miyaplugin')) {
@@ -272,7 +272,7 @@ describe('PluginsTab', () => {
 					reject(new Error('network down'));
 				} else {
 					resolve(new Response(makeZipBytes({
-						'manifest.json': JSON.stringify({ id: 'p5', name: 'Five', version: '2.0.0' }),
+						'manifest.json': JSON.stringify({ id: 'p5', name: 'Five', version: '2.0.0', order: 5 }),
 						'main.js': 'same',
 					})));
 				}

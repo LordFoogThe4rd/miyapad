@@ -60,9 +60,11 @@ export function ContextModal({ isOpen, closeModal, tokens, memoryTokens, memoryT
 		setPreviewing(true);
 		previewWithPlugins().then(
 			text => {
-				if (openId.current !== id || edited.current) return;
+				if (openId.current !== id) return;
 				previewed.current = text;
-				setContextPlayground(text);
+				if (!edited.current) {
+					setContextPlayground(text);
+				}
 				setPreviewing(false);
 			},
 			e => {
@@ -183,7 +185,7 @@ export function ContextModal({ isOpen, closeModal, tokens, memoryTokens, memoryT
 				id="context-area-settings" />
 			<div className="hbox" style=${{ justifyContent: 'flex-end', marginTop: '8px' }}>
 				<div style=${{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-					${previewing && html`<small className="context-previewing">${t('context.previewing')}</small>`}
+					<span role="status">${previewing && html`<small className="context-previewing">${t('context.previewing')}</small>`}</span>
 					<button onClick=${() => setContextPlayground(previewed.current ?? finalPromptText)}>
 						${t('context.resetContext')}
 					</button>

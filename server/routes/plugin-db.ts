@@ -23,8 +23,9 @@ function handleError(res: Response, err: unknown): void {
 
 export default function pluginDbRoutes(app: Express, pluginDb: PluginDbManager): void {
     app.post('/plugin-db/get', (req: Request, res: Response) => {
-        const { id, ns } = req.body as { id?: unknown; ns?: unknown; key?: unknown };
-        const key = toKey(req.body?.key);
+        const body = (req.body ?? {}) as { id?: unknown; ns?: unknown; key?: unknown };
+        const { id, ns } = body;
+        const key = toKey(body.key);
         if (!isValidPluginId(id)) {
             return res.status(400).json({ ok: false, message: 'Invalid plugin id' });
         }
@@ -67,8 +68,9 @@ export default function pluginDbRoutes(app: Express, pluginDb: PluginDbManager):
     });
 
     app.post('/plugin-db/delete', (req: Request, res: Response) => {
-        const { id, ns } = req.body as { id?: unknown; ns?: unknown; key?: unknown };
-        const key = toKey(req.body?.key);
+        const body = (req.body ?? {}) as { id?: unknown; ns?: unknown; key?: unknown };
+        const { id, ns } = body;
+        const key = toKey(body.key);
         if (!isValidPluginId(id)) {
             return res.status(400).json({ ok: false, message: 'Invalid plugin id' });
         }
@@ -87,7 +89,7 @@ export default function pluginDbRoutes(app: Express, pluginDb: PluginDbManager):
     });
 
     app.post('/plugin-db/keys', (req: Request, res: Response) => {
-        const { id, ns, prefix } = req.body as { id?: unknown; ns?: unknown; prefix?: unknown };
+        const { id, ns, prefix } = (req.body ?? {}) as { id?: unknown; ns?: unknown; prefix?: unknown };
         if (!isValidPluginId(id)) {
             return res.status(400).json({ ok: false, message: 'Invalid plugin id' });
         }
@@ -107,7 +109,7 @@ export default function pluginDbRoutes(app: Express, pluginDb: PluginDbManager):
     });
 
     app.post('/plugin-db/clear', (req: Request, res: Response) => {
-        const { id, ns } = req.body as { id?: unknown; ns?: unknown };
+        const { id, ns } = (req.body ?? {}) as { id?: unknown; ns?: unknown };
         if (!isValidPluginId(id)) {
             return res.status(400).json({ ok: false, message: 'Invalid plugin id' });
         }
@@ -123,7 +125,7 @@ export default function pluginDbRoutes(app: Express, pluginDb: PluginDbManager):
     });
 
     app.post('/plugin-db/drop', async (req: Request, res: Response) => {
-        const { id } = req.body as { id?: unknown };
+        const { id } = (req.body ?? {}) as { id?: unknown };
         if (!isValidPluginId(id)) {
             return res.status(400).json({ ok: false, message: 'Invalid plugin id' });
         }

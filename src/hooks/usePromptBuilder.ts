@@ -212,9 +212,43 @@ export function usePromptBuilder() {
 		const depthInjections = expandedInjections.filter(inj => inj.position === 'depth');
 		const afterInjections = expandedInjections.filter(inj => inj.position === 'after');
 
-		const beforeBlock = joinInjections(beforeInjections);
-		const afterBlock = joinInjections(afterInjections);
-		const depthChars = depthInjections.reduce((sum, inj) => sum + inj.text.length, 0);
+		const persistentContextChars = Object.values(contextReplacements)
+			.filter(value => typeof value === 'string')
+			.join('').length;
+		const totalBudgetChars = Math.max(0, Math.round(contextLength * defaultPresets.tokenRatio));
+		let remainingInjectionBudget = Math.max(0, totalBudgetChars - persistentContextChars);
+
+		const fitInjectionText = (text: string): string => {
+			if (remainingInjectionBudget <= 0 || text.length === 0) return '';
+			if (text.length <= remainingInjectionBudget) {
+				remainingInjectionBudget -= text.length;
+				return text;
+			}
+			const trimmed = text.slice(0, remainingInjectionBudget);
+			remainingInjectionBudget = 0;
+			return trimmed;
+		};
+
+		const rawBeforeBlock = joinInjections(beforeInjections);
+		const rawAfterBlock = joinInjections(afterInjections);
+		const beforeBlock = fitInjectionText(rawBeforeBlock);
+		if (beforeBlock.length > 0 && !beforeBlock.endsWith('\n') && (depthInjections.length > 0 || rawAfterBlock.length > 0) && remainingInjectionBudget > 0) {
+			remainingInjectionBudget -= 1;
+		}
+		const fittedDepthInjections = depthInjections
+			.map(inj => ({ ...inj, text: fitInjectionText(inj.text) }))
+			.filter(inj => inj.text.length > 0);
+		if (rawAfterBlock.length > 0 && (beforeBlock.length > 0 || fittedDepthInjections.length > 0) && remainingInjectionBudget > 0) {
+			const prevTail = fittedDepthInjections.length > 0
+				? fittedDepthInjections[fittedDepthInjections.length - 1].text
+				: beforeBlock;
+			if (!prevTail.endsWith('\n')) {
+				remainingInjectionBudget -= 1;
+			}
+		}
+		const afterBlock = fitInjectionText(rawAfterBlock);
+
+		const depthChars = fittedDepthInjections.reduce((sum, inj) => sum + inj.text.length, 0);
 		const beforeExtra = beforeBlock.length > 0
 			? beforeBlock.length + (expandedPromptText.length > 0 && !beforeBlock.endsWith('\n') ? 1 : 0)
 			: 0;
@@ -223,9 +257,7 @@ export function usePromptBuilder() {
 			: 0;
 
 		// prompt length estimation
-		const additionalContext = (Object.values(contextReplacements)
-			.filter(value => typeof value === 'string').join('')).length
-			+ beforeExtra + depthChars + afterExtra;
+		const additionalContext = persistentContextChars + beforeExtra + depthChars + afterExtra;
 		const estimatedContextStart = Math.round(
 			expandedPromptText.length - contextLength * defaultPresets.tokenRatio + additionalContext) + 1;
 
@@ -233,7 +265,7 @@ export function usePromptBuilder() {
 		const truncPrompt = expandedPromptText.substring(estimatedContextStart);
 
 		let promptWithDepth = truncPrompt;
-		if (assembledAuthorNote !== "" || depthInjections.length > 0) {
+		if (assembledAuthorNote !== "" || fittedDepthInjections.length > 0) {
 			const truncPromptLen = truncPrompt.split('\n').length;
 			const lines = truncPrompt.match(/.*\n?/g) ?? [];
 			const buckets = new Map<number, string[]>();
@@ -251,7 +283,7 @@ export function usePromptBuilder() {
 			if (assembledAuthorNote !== "") {
 				addAt(authorNoteDepth, assembledAuthorNote);
 			}
-			for (const inj of depthInjections) {
+			for (const inj of fittedDepthInjections) {
 				addAt(inj.depth, inj.text);
 			}
 

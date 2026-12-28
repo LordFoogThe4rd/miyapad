@@ -102,7 +102,8 @@ export function GenerationProvider({ children, useSessionState }: { children: Re
 		toggleModal, closeModal
 	};
 
-	useEffect(() => { current = state; });
+	// Update synchronously so plugin render-time reads see the current render's state.
+	current = state;
 
 	return html`
 		<${GenerationContext.Provider} value=${state}>

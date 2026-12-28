@@ -91,6 +91,19 @@ function openPluginIdbRaw(id: string, createIfMissing: boolean): Promise<IDBData
 	});
 }
 
+function isValidIdbKey(key: unknown): key is IDBValidKey {
+	if (typeof key === 'string') return true;
+	if (typeof key === 'number') return !Number.isNaN(key);
+	if (key instanceof Date) return !Number.isNaN(key.getTime());
+	if (key instanceof ArrayBuffer || ArrayBuffer.isView(key)) return true;
+	if (Array.isArray(key)) return key.every(isValidIdbKey);
+	return false;
+}
+
+function transactionAbortError(tx: IDBTransaction): Error {
+	return tx.error ?? new DOMException('Transaction aborted', 'AbortError');
+}
+
 /** Exports non-empty `miyapad-plugin-<id>` IndexedDB containers as `plugin:<id>` store arrays. */
 export async function exportPluginContainers(
 	knownPluginIds: Iterable<string> = [],
@@ -136,6 +149,7 @@ export async function exportPluginContainers(
 					}
 				};
 				cursorReq.onerror = () => reject(cursorReq.error);
+				tx.onabort = () => reject(transactionAbortError(tx));
 			});
 			if (entries.length > 0) {
 				exported[`plugin:${id}`] = entries;
@@ -149,26 +163,54 @@ export async function exportPluginContainers(
 
 /** Writes `plugin:<id>` entries from an export object into their `miyapad-plugin-<id>` containers. */
 export async function importPluginContainers(data: Record<string, unknown>): Promise<void> {
+	const validated: Array<{ id: string; records: Array<{ key: IDBValidKey; value: unknown }> }> = [];
 	for (const [entryKey, rawItems] of Object.entries(data)) {
 		if (!entryKey.startsWith('plugin:')) continue;
 		const id = entryKey.slice('plugin:'.length);
 		if (!isValidPluginId(id) || !Array.isArray(rawItems)) continue;
 
+		const records: Array<{ key: IDBValidKey; value: unknown }> = [];
+		for (const item of rawItems) {
+			if (item && typeof item === 'object' && Object.hasOwn(item, 'key') && Object.hasOwn(item, 'value')) {
+				const record = item as { key: unknown; value: unknown };
+				if (!isValidIdbKey(record.key)) {
+					throw new TypeError(`Invalid IndexedDB key in plugin container "${id}"`);
+				}
+				records.push({ key: record.key, value: record.value });
+			}
+		}
+		validated.push({ id, records });
+	}
+
+	for (const { id, records } of validated) {
 		const db = await openPluginIdbRaw(id, true);
 		if (!db) continue;
 		try {
 			await new Promise<void>((resolve, reject) => {
 				const tx = db.transaction(PLUGIN_KV_STORE, 'readwrite');
 				const store = tx.objectStore(PLUGIN_KV_STORE);
-				store.clear();
-				for (const item of rawItems) {
-					if (item && typeof item === 'object' && Object.hasOwn(item, 'key') && Object.hasOwn(item, 'value')) {
-						const record = item as { key: IDBValidKey; value: unknown };
+				let settled = false;
+				const fail = (err: unknown) => {
+					if (settled) return;
+					settled = true;
+					reject(err);
+				};
+				tx.oncomplete = () => {
+					if (settled) return;
+					settled = true;
+					resolve();
+				};
+				tx.onerror = () => fail(tx.error);
+				tx.onabort = () => fail(transactionAbortError(tx));
+				try {
+					store.clear();
+					for (const record of records) {
 						store.put(record.value, record.key);
 					}
+				} catch (err) {
+					try { tx.abort(); } catch { /* ignore */ }
+					fail(err);
 				}
-				tx.oncomplete = () => resolve();
-				tx.onerror = () => reject(tx.error);
 			});
 		} finally {
 			db.close();
@@ -280,6 +322,7 @@ export class PluginDatabase {
 						const req = tx.objectStore(PLUGIN_KV_STORE).get(`${nsPrefix}${key}`);
 						req.onsuccess = () => resolve(req.result);
 						req.onerror = () => reject(req.error);
+						tx.onabort = () => reject(transactionAbortError(tx));
 					});
 				});
 			},
@@ -302,6 +345,7 @@ export class PluginDatabase {
 						tx.objectStore(PLUGIN_KV_STORE).put(cloned, `${nsPrefix}${key}`);
 						tx.oncomplete = () => resolve();
 						tx.onerror = () => reject(tx.error);
+						tx.onabort = () => reject(transactionAbortError(tx));
 					});
 				});
 			},
@@ -320,6 +364,7 @@ export class PluginDatabase {
 						tx.objectStore(PLUGIN_KV_STORE).delete(`${nsPrefix}${key}`);
 						tx.oncomplete = () => resolve();
 						tx.onerror = () => reject(tx.error);
+						tx.onabort = () => reject(transactionAbortError(tx));
 					});
 				});
 			},
@@ -358,6 +403,7 @@ export class PluginDatabase {
 							cursor.continue();
 						};
 						req.onerror = () => reject(req.error);
+						tx.onabort = () => reject(transactionAbortError(tx));
 					});
 				});
 			},
@@ -389,6 +435,7 @@ export class PluginDatabase {
 					};
 					tx.oncomplete = () => resolve();
 					tx.onerror = () => reject(tx.error);
+					tx.onabort = () => reject(transactionAbortError(tx));
 				});
 			}),
 
@@ -429,7 +476,10 @@ export class PluginDatabase {
 				const req = indexedDB.deleteDatabase(`${PLUGIN_DB_PREFIX}${id}`);
 				req.onsuccess = () => resolve();
 				req.onerror = () => reject(req.error);
-				req.onblocked = () => resolve();
+				req.onblocked = () => reject(new PluginContainerError(
+					id,
+					`Container "${id}" could not be deleted because another connection is still open`,
+				));
 			});
 		});
 	}

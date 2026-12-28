@@ -75,9 +75,22 @@ describe('plugin-db-worker', () => {
             manager.rawQuery('sec', 'ns', "VACUUM INTO 'outside.db'", [], 'exec'),
         ).rejects.toThrow(/VACUUM/i);
 
+        await expect(
+            manager.rawQuery('sec', 'ns', "-- it's a comment\nVACUUM INTO 'outside.db'; SELECT 'a'", [], 'exec'),
+        ).rejects.toThrow(/VACUUM/i);
+
+        await expect(
+            manager.rawQuery('sec', 'ns', "/* it's a block comment */ VACUUM INTO 'outside.db'; SELECT 'a'", [], 'exec'),
+        ).rejects.toThrow(/VACUUM/i);
+
         expect(containsVacuumKeyword("SELECT 'vacuum' AS label")).toBe(false);
         const literal = await manager.rawQuery('sec', 'ns', "SELECT 'vacuum' AS label", [], 'query');
         expect(literal).toEqual([{ label: 'vacuum' }]);
+    });
+
+    it('encodes BLOB columns as base64 strings before serialization and size accounting', async () => {
+        const rows = await manager.rawQuery('blobs', 'ns', "SELECT X'6869' AS data", [], 'query');
+        expect(rows).toEqual([{ data: 'aGk=' }]);
     });
 
     it('terminates a slow query on timeout and recovers on the next query', async () => {

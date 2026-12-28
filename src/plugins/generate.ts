@@ -1,6 +1,8 @@
 import { API_AI_HORDE, API_DEEPSEEK, API_LLAMA_CPP, API_OPENAI_COMPAT } from '../constants';
 import { defaultPresets } from '../defaults/presets';
+import { aiHordeAbortCompletion } from '../api/aihorde';
 import { convertChatToJSON, streamGeneration, type GenerationRequestConfig } from '../api/request';
+import { createLenientPrefixRegex, createLenientRegex } from '../utils/regex';
 import type { ConnectionStorage } from '../storage/ConnectionStorage';
 import type { SamplerPresetStorage } from '../storage/SamplerPresetStorage';
 import type { SessionStorage } from '../storage/SessionStorage';
@@ -42,6 +44,19 @@ function parseStoppingStrings(raw: string | undefined): string[] {
 	}
 }
 
+function hasTemplateMarkers(prompt: string, template: { sysPre?: string; instPre?: string; instSuf?: string }): boolean {
+	const trimmed = prompt.trimStart();
+	const unescape = (value: string | undefined) => (value ?? '').replace(/\\n/g, '\n');
+	const sysPre = unescape(template.sysPre);
+	const instPre = unescape(template.instPre);
+	const instSuf = unescape(template.instSuf);
+
+	if (sysPre && createLenientPrefixRegex(sysPre).test(trimmed)) return true;
+	if (instPre && (createLenientPrefixRegex(instPre).test(trimmed) || createLenientRegex(instPre).test(trimmed))) return true;
+	if (instSuf && createLenientRegex(instSuf).test(trimmed)) return true;
+	return false;
+}
+
 /**
  * Creates `miyapad.generate`: a quiet off-screen completion helper that shares payload assembly
  * and `/proxy` routing with `predict()`, without touching UI state, undo history, session stats,
@@ -60,7 +75,10 @@ export function createPluginGenerate(deps: PluginGenerateDeps): PluginGenerateFn
 		options.signal?.throwIfAborted();
 
 		const settings = deps.getSettings();
-		const conn = options.connectionId && Object.hasOwn(deps.connectionStorage.connections, options.connectionId)
+		if (options.connectionId && !Object.hasOwn(deps.connectionStorage.connections, options.connectionId)) {
+			throw new Error(`miyapad.generate: connection "${options.connectionId}" was not found`);
+		}
+		const conn = options.connectionId
 			? deps.connectionStorage.connections[options.connectionId]
 			: undefined;
 		if (!conn && !settings) {
@@ -103,7 +121,9 @@ export function createPluginGenerate(deps: PluginGenerateDeps): PluginGenerateFn
 				messages = options.messages;
 			} else {
 				const template = settings?.templates?.[settings.selectedTemplate];
-				const converted = template ? convertChatToJSON(options.prompt!, template) : [];
+				const converted = template && hasTemplateMarkers(options.prompt!, template)
+					? convertChatToJSON(options.prompt!, template)
+					: [];
 				messages = converted.length > 0 ? converted : [{ role: 'user', content: options.prompt! }];
 			}
 		}
@@ -167,15 +187,42 @@ export function createPluginGenerate(deps: PluginGenerateDeps): PluginGenerateFn
 		};
 
 		let output = '';
-		for await (const chunk of streamGeneration(config)) {
-			options.signal?.throwIfAborted();
-			if (endpointAPI === API_AI_HORDE) {
-				const hordeChunk = chunk as AIHordeChunk;
-				if (hordeChunk.status === 'queue_init' || hordeChunk.status === 'queue_status') continue;
+		let hordeTaskId: string | undefined;
+		let hordeCancelled = false;
+		const cancelHorde = () => {
+			if (endpointAPI !== API_AI_HORDE || !hordeTaskId || hordeCancelled) return;
+			hordeCancelled = true;
+			void aiHordeAbortCompletion({
+				endpoint,
+				proxyEndpoint: config.proxyEndpoint,
+				hordeTaskId,
+			});
+		};
+		options.signal?.addEventListener('abort', cancelHorde, { once: true });
+		try {
+			for await (const chunk of streamGeneration(config)) {
+				if (endpointAPI === API_AI_HORDE) {
+					const hordeChunk = chunk as AIHordeChunk;
+					if (hordeChunk.status === 'queue_init') {
+						hordeTaskId = hordeChunk.taskId;
+						if (options.signal?.aborted) {
+							cancelHorde();
+							options.signal.throwIfAborted();
+						}
+						continue;
+					}
+					if (hordeChunk.status === 'queue_status') {
+						options.signal?.throwIfAborted();
+						continue;
+					}
+				}
+				options.signal?.throwIfAborted();
+				const compChunk = chunk as CompletionChunk;
+				const text = compChunk.stopping_word ?? compChunk.content;
+				if (text) output += text;
 			}
-			const compChunk = chunk as CompletionChunk;
-			const text = compChunk.stopping_word ?? compChunk.content;
-			if (text) output += text;
+		} finally {
+			options.signal?.removeEventListener('abort', cancelHorde);
 		}
 		return output;
 	};

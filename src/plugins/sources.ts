@@ -174,7 +174,7 @@ export async function resolvePluginSource(
 	const encodedRepo = encodeURIComponent(spec.repo);
 	const apiUrl = spec.mode === 'github-latest'
 		? `https://api.github.com/repos/${encodedOwner}/${encodedRepo}/releases/latest`
-		: `https://api.github.com/repos/${encodedOwner}/${encodedRepo}/releases/tags/${spec.tag.split('/').map(encodeURIComponent).join('/')}`;
+		: `https://api.github.com/repos/${encodedOwner}/${encodedRepo}/releases/tags/${encodeURIComponent(spec.tag)}`;
 
 	const token = options?.token?.trim();
 	const headers: Record<string, string> = { Accept: 'application/vnd.github+json' };
@@ -212,7 +212,7 @@ export async function resolvePluginSource(
 		};
 	}
 
-	const encodedTag = spec.tag.split('/').map(encodeURIComponent).join('/');
+	const encodedTag = encodeURIComponent(spec.tag);
 	return {
 		mode: 'github-tag',
 		source: spec.source,

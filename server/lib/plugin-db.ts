@@ -6,12 +6,13 @@ import { basedir } from './paths.js';
 import {
     MAX_PARAMS,
     MAX_SQL_BYTES,
+    type WorkerMessage,
     type WorkerQueryRequest,
-    type WorkerQueryResponse,
 } from './plugin-db-worker.js';
 
 export { MAX_PARAMS, MAX_SQL_BYTES };
 export const DEFAULT_QUERY_TIMEOUT_MS = 2_000;
+const WORKER_STARTUP_TIMEOUT_MS = 10_000;
 
 export type SqlParam = string | number | boolean | null;
 export type SqlQueryMode = 'query' | 'exec';
@@ -53,6 +54,7 @@ export class PluginQueryInputError extends Error {
 
 interface WorkerSlot {
     worker: ChildProcess | null;
+    ready: Promise<void> | null;
     queue: Promise<unknown>;
     nextReqId: number;
     terminating: Set<Promise<unknown>>;
@@ -211,7 +213,7 @@ export class PluginDbManager {
     #getWorkerSlot(id: string): WorkerSlot {
         let slot = this.#workers.get(id);
         if (!slot) {
-            slot = { worker: null, queue: Promise.resolve(), nextReqId: 1, terminating: new Set() };
+            slot = { worker: null, ready: null, queue: Promise.resolve(), nextReqId: 1, terminating: new Set() };
             this.#workers.set(id, slot);
         }
         return slot;
@@ -248,11 +250,84 @@ export class PluginDbManager {
         if (slot.worker) {
             const worker = slot.worker;
             slot.worker = null;
+            slot.ready = null;
             this.#trackTerminate(slot, worker, false);
         }
         if (slot.terminating.size > 0) {
             await Promise.all([...slot.terminating]);
         }
+    }
+
+    #ensureWorkerReady(slot: WorkerSlot, id: string, filePath: string): Promise<ChildProcess> {
+        const existing = slot.worker;
+        if (existing && existing.connected && existing.exitCode === null && existing.signalCode === null && slot.ready) {
+            return slot.ready.then(() => existing);
+        }
+
+        const worker = fork(this.#workerPath, [], {
+            execArgv: [],
+            env: {
+                ...process.env,
+                MIYAPAD_PLUGIN_DB_PATH: filePath,
+                MIYAPAD_PLUGIN_DB_ID: id,
+            },
+            stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+        });
+        slot.worker = worker;
+
+        const readyPromise = new Promise<void>((resolve, reject) => {
+            let settled = false;
+            const cleanup = (): void => {
+                clearTimeout(startupTimer);
+                worker.off('message', onReady);
+                worker.off('error', onError);
+                worker.off('exit', onExit);
+            };
+            const onReady = (msg: WorkerMessage): void => {
+                if (settled || !('type' in msg) || msg.type !== 'ready') return;
+                settled = true;
+                cleanup();
+                resolve();
+            };
+            const onError = (err: Error): void => {
+                if (slot.worker === worker) {
+                    slot.worker = null;
+                    slot.ready = null;
+                }
+                if (settled) return;
+                settled = true;
+                cleanup();
+                reject(new Error(`Plugin SQL worker failed to start: ${err.message}`));
+            };
+            const onExit = (code: number | null, signal: NodeJS.Signals | null): void => {
+                if (slot.worker === worker) {
+                    slot.worker = null;
+                    slot.ready = null;
+                }
+                if (settled) return;
+                settled = true;
+                cleanup();
+                reject(new Error(`Plugin SQL worker exited during startup (${signal ?? code ?? 'unknown'})`));
+            };
+            const startupTimer = setTimeout(() => {
+                if (settled) return;
+                settled = true;
+                cleanup();
+                if (slot.worker === worker) {
+                    slot.worker = null;
+                    slot.ready = null;
+                }
+                void this.#trackTerminate(slot, worker, true);
+                reject(new Error(`Plugin SQL worker failed to start within ${WORKER_STARTUP_TIMEOUT_MS} ms`));
+            }, WORKER_STARTUP_TIMEOUT_MS);
+
+            worker.on('message', onReady);
+            worker.on('error', onError);
+            worker.on('exit', onExit);
+        });
+
+        slot.ready = readyPromise;
+        return readyPromise.then(() => worker);
     }
 
     #runOnWorker(
@@ -263,88 +338,86 @@ export class PluginDbManager {
         mode: SqlQueryMode,
     ): Promise<Record<string, unknown>[] | undefined> {
         const slot = this.#getWorkerSlot(id);
-        const execute = (): Promise<Record<string, unknown>[] | undefined> => new Promise((resolve, reject) => {
-            let worker = slot.worker;
-            if (!worker || !worker.connected || worker.exitCode !== null || worker.signalCode !== null) {
-                worker = fork(this.#workerPath, [], {
-                    execArgv: [],
-                    env: {
-                        ...process.env,
-                        MIYAPAD_PLUGIN_DB_PATH: filePath,
-                        MIYAPAD_PLUGIN_DB_ID: id,
-                    },
-                    stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
-                });
-                slot.worker = worker;
-            }
+        const execute = async (): Promise<Record<string, unknown>[] | undefined> => {
+            const activeWorker = await this.#ensureWorkerReady(slot, id, filePath);
 
-            const activeWorker = worker;
-            const reqId = slot.nextReqId++;
-            let settled = false;
+            return new Promise((resolve, reject) => {
+                const reqId = slot.nextReqId++;
+                let settled = false;
 
-            const cleanup = (): void => {
-                clearTimeout(timer);
-                activeWorker.off('message', onMessage);
-                activeWorker.off('error', onError);
-                activeWorker.off('exit', onExit);
-            };
+                const cleanup = (): void => {
+                    clearTimeout(timer);
+                    activeWorker.off('message', onMessage);
+                    activeWorker.off('error', onError);
+                    activeWorker.off('exit', onExit);
+                };
 
-            const onMessage = (res: WorkerQueryResponse): void => {
-                if (settled || res.reqId !== reqId) return;
-                settled = true;
-                cleanup();
-                if (res.ok) {
-                    resolve(res.rows);
-                    return;
-                }
-                if (res.unreadable) {
-                    const cached = this.#open.get(id);
-                    if (cached) {
-                        this.#open.delete(id);
-                        try { cached.close(); } catch { /* ignore */ }
+                const onMessage = (res: WorkerMessage): void => {
+                    if (settled || !('reqId' in res) || res.reqId !== reqId) return;
+                    settled = true;
+                    cleanup();
+                    if (res.ok) {
+                        resolve(res.rows);
+                        return;
                     }
-                    reject(new PluginContainerError(id, res.message || `Container "${id}" is unreadable`));
-                    return;
-                }
-                if (res.status === 400) {
-                    reject(new PluginQueryInputError(res.message || 'Invalid SQL query'));
-                    return;
-                }
-                reject(new Error(res.message || 'SQL query failed'));
-            };
+                    if (res.unreadable) {
+                        const cached = this.#open.get(id);
+                        if (cached) {
+                            this.#open.delete(id);
+                            try { cached.close(); } catch { /* ignore */ }
+                        }
+                        reject(new PluginContainerError(id, res.message || `Container "${id}" is unreadable`));
+                        return;
+                    }
+                    if (res.status === 400) {
+                        reject(new PluginQueryInputError(res.message || 'Invalid SQL query'));
+                        return;
+                    }
+                    reject(new Error(res.message || 'SQL query failed'));
+                };
 
-            const onError = (err: Error): void => {
-                if (slot.worker === activeWorker) slot.worker = null;
-                if (settled) return;
-                settled = true;
-                cleanup();
-                reject(new Error(`Plugin SQL worker failed: ${err.message}`));
-            };
+                const onError = (err: Error): void => {
+                    if (slot.worker === activeWorker) {
+                        slot.worker = null;
+                        slot.ready = null;
+                    }
+                    if (settled) return;
+                    settled = true;
+                    cleanup();
+                    reject(new Error(`Plugin SQL worker failed: ${err.message}`));
+                };
 
-            const onExit = (code: number | null, signal: NodeJS.Signals | null): void => {
-                if (slot.worker === activeWorker) slot.worker = null;
-                if (settled) return;
-                settled = true;
-                cleanup();
-                reject(new Error(`Plugin SQL worker exited unexpectedly (${signal ?? code ?? 'unknown'})`));
-            };
+                const onExit = (code: number | null, signal: NodeJS.Signals | null): void => {
+                    if (slot.worker === activeWorker) {
+                        slot.worker = null;
+                        slot.ready = null;
+                    }
+                    if (settled) return;
+                    settled = true;
+                    cleanup();
+                    reject(new Error(`Plugin SQL worker exited unexpectedly (${signal ?? code ?? 'unknown'})`));
+                };
 
-            const timer = setTimeout(() => {
-                if (settled) return;
-                settled = true;
-                cleanup();
-                if (slot.worker === activeWorker) slot.worker = null;
-                void this.#trackTerminate(slot, activeWorker, true);
-                reject(new Error(`Query timed out after ${this.#queryTimeoutMs} ms`));
-            }, this.#queryTimeoutMs);
+                const timer = setTimeout(() => {
+                    if (settled) return;
+                    settled = true;
+                    cleanup();
+                    if (slot.worker === activeWorker) {
+                        slot.worker = null;
+                        slot.ready = null;
+                    }
+                    void this.#trackTerminate(slot, activeWorker, true);
+                    reject(new Error(`Query timed out after ${this.#queryTimeoutMs} ms`));
+                }, this.#queryTimeoutMs);
 
-            activeWorker.on('message', onMessage);
-            activeWorker.on('error', onError);
-            activeWorker.on('exit', onExit);
+                activeWorker.on('message', onMessage);
+                activeWorker.on('error', onError);
+                activeWorker.on('exit', onExit);
 
-            const req: WorkerQueryRequest = { reqId, sql, params, mode };
-            activeWorker.send(req);
-        });
+                const req: WorkerQueryRequest = { reqId, sql, params, mode };
+                activeWorker.send(req);
+            });
+        };
 
         const next = slot.queue.then(execute, execute);
         slot.queue = next.then(() => undefined, () => undefined);

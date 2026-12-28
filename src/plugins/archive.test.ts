@@ -99,6 +99,22 @@ describe('parsePluginArchive', () => {
 		expect(() => parsePluginArchive(zipSync(manyEntries))).toThrowError(
 			expect.objectContaining({ kind: 'decompressed-too-large' }),
 		);
+
+		// Spoofed uncompressed size (1 byte declared, > 2 MB actual DEFLATE output) must still abort.
+		const spoofed = zipSync({
+			'manifest.json': strToU8(validManifest),
+			'main.js': new Uint8Array(MAX_ENTRY_BYTES + 1024).fill(0x20),
+		}, { level: 9 });
+		const view = new DataView(spoofed.buffer, spoofed.byteOffset, spoofed.byteLength);
+		const targetSize = MAX_ENTRY_BYTES + 1024;
+		for (let i = 0; i <= spoofed.byteLength - 4; i++) {
+			if (view.getUint32(i, true) === targetSize) {
+				view.setUint32(i, 1, true);
+			}
+		}
+		expect(() => parsePluginArchive(spoofed)).toThrowError(
+			expect.objectContaining({ kind: 'entry-too-large' }),
+		);
 	});
 
 	it('catches static import and export in main.js with a bundle hint', () => {

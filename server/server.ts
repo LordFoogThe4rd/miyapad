@@ -100,7 +100,7 @@ initDatabase(storagePath).then((db) => {
 
     let shuttingDown = false;
 
-    function gracefulShutdown() {
+    async function gracefulShutdown() {
         if (shuttingDown) return;
         shuttingDown = true;
         for (const server of servers) {
@@ -112,9 +112,12 @@ initDatabase(storagePath).then((db) => {
         if (maintConfig.mode === 'shutdown') {
             runZstdMaintenance(db, maintConfig.duration, maintConfig.dbLoad);
         }
-        pluginDb.closeAll();
-        db.close();
-        process.exit(0);
+        try {
+            await pluginDb.closeAll();
+        } finally {
+            db.close();
+            process.exit(0);
+        }
     }
 
     process.on('SIGINT', gracefulShutdown);

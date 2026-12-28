@@ -266,35 +266,68 @@ export class IndexedDBAdapter {
 	}
 
 	async importDatabase(data: any) {
-		const db = await this.openDatabase();
-		const storeNames = Array.from(db.objectStoreNames);
-		const transaction = db.transaction(storeNames, 'readwrite');
+		const pluginData = data && typeof data === 'object' ? (data as Record<string, unknown>) : null;
+		const pluginIds = pluginData
+			? Object.keys(pluginData)
+				.filter(key => key.startsWith('plugin:'))
+				.map(key => key.slice('plugin:'.length))
+			: [];
 
-		transaction.onerror = (event: Event) => {
-			console.error("Transaction error:", (event.target as IDBTransaction).error);
-		};
-
-		for (const storeName of storeNames) {
-			if (data[storeName]) {
-				const store = transaction.objectStore(storeName);
-				store.clear();
-				for (const item of data[storeName]) {
-					store.put(item.value, item.key);
+		// Snapshot and restore plugin containers before mutating the main database so a malformed
+		// container or invalid entry rejects before main stores are overwritten.
+		let previousContainers: Record<string, { key: IDBValidKey; value: unknown }[]> | null = null;
+		if (pluginData && pluginIds.length > 0) {
+			try {
+				previousContainers = await exportPluginContainers(pluginIds);
+			} catch {
+				// Let importPluginContainers surface the container error cleanly before main writes.
+				previousContainers = null;
+			}
+			try {
+				await importPluginContainers(pluginData);
+			} catch (err) {
+				if (previousContainers) {
+					await importPluginContainers(previousContainers).catch(() => {});
 				}
+				throw err;
 			}
 		}
 
-		await new Promise((resolve, reject) => {
-			transaction.oncomplete = () => {
-				resolve(undefined);
-			};
-			transaction.onerror = (event: Event) => {
-				reject((event.target as IDBTransaction).error);
-			};
-		});
+		try {
+			const db = await this.openDatabase();
+			const storeNames = Array.from(db.objectStoreNames);
+			const transaction = db.transaction(storeNames, 'readwrite');
 
-		if (data && typeof data === 'object') {
-			await importPluginContainers(data as Record<string, unknown>);
+			transaction.onerror = (event: Event) => {
+				console.error("Transaction error:", (event.target as IDBTransaction).error);
+			};
+
+			for (const storeName of storeNames) {
+				if (data[storeName]) {
+					const store = transaction.objectStore(storeName);
+					store.clear();
+					for (const item of data[storeName]) {
+						store.put(item.value, item.key);
+					}
+				}
+			}
+
+			await new Promise((resolve, reject) => {
+				transaction.oncomplete = () => {
+					resolve(undefined);
+				};
+				transaction.onerror = (event: Event) => {
+					reject((event.target as IDBTransaction).error);
+				};
+				transaction.onabort = (event: Event) => {
+					reject((event.target as IDBTransaction).error ?? new DOMException('Transaction aborted', 'AbortError'));
+				};
+			});
+		} catch (err) {
+			if (previousContainers) {
+				await importPluginContainers(previousContainers).catch(() => {});
+			}
+			throw err;
 		}
 	}
 }

@@ -19,7 +19,10 @@ let lastBackupAt: number | null = null;
 // each release archive. 7z-wasm is one ~3MB artifact instead — switch if that size starts
 // to matter, at the cost of emscripten FS plumbing and of losing the stdin stream below,
 // since the whole backup would have to be handed to the WASM filesystem in memory.
-const SEVEN_ZIP = process.env.MIYAPAD_7Z_PATH || path7za;
+const resolveSevenZip = (raw: string): string =>
+    raw.includes('/') || raw.includes('\\') ? path.resolve(raw) : raw;
+
+const SEVEN_ZIP = resolveSevenZip(process.env.MIYAPAD_7Z_PATH || path7za);
 
 const timestamp = () => {
     const now = new Date();
@@ -98,11 +101,12 @@ const getStorageSignature = (dbPath: string, mainMtime: number): string => {
     return [`main:${mainMtime}:${getDbFileMtime(dbPath + '-wal') ?? ''}`, ...pluginParts].join('|');
 };
 
-const snapshotPluginContainers = (pluginsDir: string, stageDir: string): string[] => {
+const snapshotPluginContainers = (pluginsDir: string, stageDir: string): { staged: string[]; skipped: number } => {
     const files = listPluginContainers(pluginsDir);
-    if (files.length === 0) return [];
+    if (files.length === 0) return { staged: [], skipped: 0 };
 
     const staged: string[] = [];
+    let skipped = 0;
     for (const file of files) {
         const src = path.join(pluginsDir, file);
         let pDb: DatabaseSync | undefined;
@@ -111,6 +115,7 @@ const snapshotPluginContainers = (pluginsDir: string, stageDir: string): string[
             const rows = pDb.prepare('PRAGMA integrity_check').all() as { integrity_check: string }[];
             if (rows.length !== 1 || rows[0].integrity_check !== 'ok') {
                 console.error(`Backup: skipping corrupt plugin container ${file}:`, rows);
+                skipped++;
                 continue;
             }
             const destDir = path.join(stageDir, 'plugins');
@@ -119,11 +124,12 @@ const snapshotPluginContainers = (pluginsDir: string, stageDir: string): string[
             staged.push(path.join('plugins', file));
         } catch (err) {
             console.error(`Backup: skipping unreadable plugin container ${file}:`, (err as Error).message);
+            skipped++;
         } finally {
             try { pDb?.close(); } catch { /* ok */ }
         }
     }
-    return staged;
+    return { staged, skipped };
 };
 
 // Streams srcPath into a .7z archive holding an LZMA2-compressed entry named entryName,
@@ -252,11 +258,14 @@ const runBackup = (db: Database, dbPath: string, dir: string, keep: number, last
     };
 
     let pluginEntries: string[] = [];
+    let skippedPlugins = 0;
     try {
         fs.rmSync(stageDir, { recursive: true, force: true });
         fs.mkdirSync(stageDir, { recursive: true });
         db.prepare("VACUUM INTO ?").run(tmpPath);
-        pluginEntries = snapshotPluginContainers(path.join(path.dirname(dbPath), 'plugins'), stageDir);
+        const snapshot = snapshotPluginContainers(path.join(path.dirname(dbPath), 'plugins'), stageDir);
+        pluginEntries = snapshot.staged;
+        skippedPlugins = snapshot.skipped;
     } catch (err) {
         cleanup();
         console.error("Backup: VACUUM INTO failed:", (err as Error).message);
@@ -274,7 +283,9 @@ const runBackup = (db: Database, dbPath: string, dir: string, keep: number, last
                 console.error("Backup: compression failed:", err.message);
                 return;
             }
-            lastSignatureRef.current = currentSignature;
+            if (skippedPlugins === 0) {
+                lastSignatureRef.current = currentSignature;
+            }
             lastBackupAt = Date.now();
             console.log(`Backup created: ${backupName}.7z`);
             rotateBackups(dir, keep);

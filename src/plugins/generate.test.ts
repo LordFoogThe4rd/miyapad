@@ -1,18 +1,20 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { API_DEEPSEEK, API_LLAMA_CPP, API_OPENAI_COMPAT } from '../constants';
+import { API_AI_HORDE, API_DEEPSEEK, API_LLAMA_CPP, API_OPENAI_COMPAT } from '../constants';
 import { defaultPresets } from '../defaults/presets';
 import { defaultTemplates } from '../defaults/templates';
 import { createPluginGenerate } from './generate';
 import type { SettingsState } from '../types/contexts';
 
-const { api } = vi.hoisted(() => ({
+const { api, hordeAbort } = vi.hoisted(() => ({
 	api: {
 		completion: vi.fn(),
 		chatCompletion: vi.fn(),
 	},
+	hordeAbort: vi.fn(),
 }));
 
 vi.mock('../api/index', () => api);
+vi.mock('../api/aihorde', () => ({ aiHordeAbortCompletion: hordeAbort }));
 
 function yieldChunks(...chunks: (CompletionChunk | AIHordeChunk)[]) {
 	return () => (async function* () { yield* chunks; })();
@@ -70,6 +72,7 @@ function makeSettings(overrides: Partial<SettingsState> = {}): SettingsState {
 beforeEach(() => {
 	api.completion.mockReset();
 	api.chatCompletion.mockReset();
+	hordeAbort.mockReset();
 });
 
 describe('createPluginGenerate (miyapad.generate)', () => {
@@ -255,5 +258,65 @@ describe('createPluginGenerate (miyapad.generate)', () => {
 		api.completion.mockImplementation(yieldChunks({ content: 'ok' }));
 		await generate({ prompt: 'hi', temperature: 0.35 });
 		expect(api.completion.mock.calls[0][0].temperature).toBe(0.35);
+	});
+
+	it('rejects an unknown connectionId instead of falling back to the active endpoint', async () => {
+		const generate = createPluginGenerate({
+			getSettings: () => makeSettings(),
+			connectionStorage: { connections: {} },
+			samplerPresetStorage: { presets: {} },
+			sessionStorage: { proxyEndpoint: undefined },
+			isMiyapadEndpoint: false,
+		});
+
+		await expect(generate({ prompt: 'secret', connectionId: 'local-only' })).rejects.toThrow(/local-only/);
+		expect(api.completion).not.toHaveBeenCalled();
+	});
+
+	it('does not truncate plain prompts in Chat API mode under the Mistral template', async () => {
+		const generate = createPluginGenerate({
+			getSettings: () => makeSettings({
+				endpointAPI: API_OPENAI_COMPAT,
+				useChatAPI: true,
+				selectedTemplate: 'Mistral',
+			}),
+			connectionStorage: { connections: {} },
+			samplerPresetStorage: { presets: {} },
+			sessionStorage: { proxyEndpoint: undefined },
+			isMiyapadEndpoint: false,
+		});
+
+		api.chatCompletion.mockImplementation(yieldChunks({ content: 'Done.' }));
+		await generate({ prompt: 'Summarize this text.' });
+		expect(api.chatCompletion.mock.calls[0][0].messages).toEqual([
+			{ role: 'user', content: 'Summarize this text.' },
+		]);
+	});
+
+	it('deletes the submitted AI Horde task when aborted after queue_init', async () => {
+		const generate = createPluginGenerate({
+			getSettings: () => makeSettings({
+				endpointAPI: API_AI_HORDE,
+				endpoint: 'https://aihorde.net/api',
+			}),
+			connectionStorage: { connections: {} },
+			samplerPresetStorage: { presets: {} },
+			sessionStorage: { proxyEndpoint: undefined },
+			isMiyapadEndpoint: false,
+		});
+
+		const ac = new AbortController();
+		api.completion.mockImplementation(() => (async function* () {
+			yield { status: 'queue_init', taskId: 'horde-job-42' };
+			ac.abort();
+			yield { status: 'queue_status', position: 1, waitTime: 5, processing: 0 };
+		})());
+
+		await expect(generate({ prompt: 'hi', signal: ac.signal })).rejects.toThrow();
+		expect(hordeAbort).toHaveBeenCalledWith({
+			endpoint: 'https://aihorde.net/api',
+			proxyEndpoint: undefined,
+			hordeTaskId: 'horde-job-42',
+		});
 	});
 });

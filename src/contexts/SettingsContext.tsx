@@ -226,7 +226,8 @@ export function SettingsProvider({ children, sessionStorage, templateStorage, th
 		screenshotAiTextColor, setScreenshotAiTextColor, screenshotModelAvatarUrl, setScreenshotModelAvatarUrl
 	};
 
-	useEffect(() => { current = state; });
+	// Update synchronously so plugin render-time reads see the current render's state.
+	current = state;
 
 	return html`
 		<${SettingsContext.Provider} value=${state}>

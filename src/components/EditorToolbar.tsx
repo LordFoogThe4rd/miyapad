@@ -1,5 +1,7 @@
 import { html } from 'htm/react';
-import { useSyncExternalStore } from 'react';
+import { useContext, useSyncExternalStore } from 'react';
+import { GenerationContext } from '../contexts/GenerationContext';
+import { SettingsContext } from '../contexts/SettingsContext';
 import { useT } from '../i18n';
 import {
 	getPluginUiSnapshot,
@@ -27,14 +29,17 @@ interface PluginToolbarGroup {
 }
 
 function PluginToolbarButton({ item }: { item: PluginToolbarEntry }) {
+	// Subscribe to settings and generation contexts so active/disabled callbacks re-evaluate when state changes.
+	useContext(SettingsContext);
+	useContext(GenerationContext);
 	const isActive = typeof item.active === 'function' ? Boolean(item.active()) : Boolean(item.active);
 	const isDisabled = typeof item.disabled === 'function' ? Boolean(item.disabled()) : Boolean(item.disabled);
 	const label = `${item.name}: ${item.title}`;
 	const iconNode = typeof item.icon === 'function' ? html`<${item.icon}/>` : item.icon;
 
-	const handleClick = () => {
+	const handleClick = async () => {
 		try {
-			item.onClick();
+			await item.onClick();
 		} catch (e) {
 			recordPluginRuntimeError(item.id, String(e));
 			console.error(`[plugins] "${item.id}": toolbar action failed:`, e);

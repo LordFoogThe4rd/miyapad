@@ -1,4 +1,5 @@
 import { AbstractStorage } from './AbstractStorage';
+import { isValidPluginId } from '../plugins/manifest';
 import { coercePluginRecord } from './validators';
 
 export interface PluginContainerStore {
@@ -17,6 +18,7 @@ export interface PluginUpdateInput {
 	code: string;
 	manifest: PluginManifest;
 	changelog?: string;
+	url?: string;
 }
 
 export interface PluginRemoveOptions {
@@ -62,7 +64,7 @@ export class PluginStorage extends AbstractStorage {
 		for (const listener of this.#listeners) listener();
 	}
 
-	async init() {
+	async init(options: { safeMode?: boolean } = {}) {
 		this.plugins = {};
 		this.registryError = null;
 		let db: DbConnection;
@@ -76,9 +78,11 @@ export class PluginStorage extends AbstractStorage {
 			return;
 		}
 		for (const [id, value] of Object.entries(raw)) {
-			const record = coercePluginRecord(value, id);
+			const record = isValidPluginId(id) ? coercePluginRecord(value, id) : null;
 			if (record) {
 				this.plugins[id] = { ...record, manifest: { ...record.manifest, id } };
+			} else if (options.safeMode) {
+				console.warn(`[PluginStorage] Skipping invalid entry in safe mode: ${id}`);
 			} else {
 				console.warn(`[PluginStorage] Removing invalid entry: ${id}`);
 				await this.containers.deleteContainer(id).catch(e => console.warn(`[PluginStorage] Failed to delete data for invalid entry: ${id}`, e));
@@ -129,18 +133,19 @@ export class PluginStorage extends AbstractStorage {
 	 * as it was, keeps its saved data, and drops `allowedVersion`. An archive for a different
 	 * plugin `id` is refused.
 	 */
-	updatePlugin(id: string, { code, manifest, changelog }: PluginUpdateInput): Promise<void> {
+	updatePlugin(id: string, { code, manifest, changelog, url }: PluginUpdateInput): Promise<void> {
 		return this.#save(id, current => {
 			if (!current) throw new Error(`No plugin "${id}"`);
 			if (manifest.id !== id) {
 				throw new PluginIdMismatchError(id, manifest.id);
 			}
+			const nextUrl = url !== undefined ? url : current.url;
 			return {
 				code,
 				enabled: current.enabled,
 				manifest,
 				...(changelog !== undefined ? { changelog } : {}),
-				...(current.url !== undefined ? { url: current.url } : {}),
+				...(nextUrl !== undefined ? { url: nextUrl } : {}),
 				...(current.source !== undefined ? { source: current.source } : {}),
 			};
 		});

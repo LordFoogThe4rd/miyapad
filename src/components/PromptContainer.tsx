@@ -188,9 +188,16 @@ export function PromptContainer({ sidebarHeight }: PromptContainerProps) {
 			scrollToBottomRef.current = true;
 			setSessionTitle(String(sessionStorage?.getProperty?.('name') ?? ''));
 		}
+		function onNameChange() {
+			setSessionTitle(String(sessionStorage?.getProperty?.('name') ?? ''));
+		}
 		setSessionTitle(String(sessionStorage?.getProperty?.('name') ?? ''));
 		sessionStorage.addEventListener('sessionchange', onSessionChange);
-		return () => sessionStorage.removeEventListener('sessionchange', onSessionChange);
+		sessionStorage.addEventListener('change', onNameChange);
+		return () => {
+			sessionStorage.removeEventListener('sessionchange', onSessionChange);
+			sessionStorage.removeEventListener('change', onNameChange);
+		};
 	}, [sessionStorage]);
 
 	useEffect(() => {

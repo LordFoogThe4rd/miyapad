@@ -220,15 +220,41 @@ export function useGenerationLogic() {
 			// After the token count and the instruct suffix, so plugins see exactly what goes out.
 			// The token counter keeps showing the count from before they changed it.
 			const hookState = createHookRunState({ dryRun: false, mode });
-			prompt = await runPromptHooks(prompt, hookState);
-			if (myId !== activeGenId.current) return;
-			if (hookState.aborted) return false;
+			const raceAbort = <T,>(promise: Promise<T>): Promise<T | undefined> => {
+				if (ac.signal.aborted) {
+					hookState.aborted = true;
+					return Promise.resolve(undefined);
+				}
+				return new Promise<T | undefined>((resolve, reject) => {
+					const onAbort = () => {
+						hookState.aborted = true;
+						resolve(undefined);
+					};
+					ac.signal.addEventListener('abort', onAbort, { once: true });
+					promise.then(
+						value => {
+							ac.signal.removeEventListener('abort', onAbort);
+							resolve(value);
+						},
+						err => {
+							ac.signal.removeEventListener('abort', onAbort);
+							reject(err);
+						},
+					);
+				});
+			};
+
+			const hookedPrompt = await raceAbort(runPromptHooks(prompt, hookState));
+			if (ac.signal.aborted || myId !== activeGenId.current) return;
+			if (hookState.aborted || hookedPrompt === undefined) return false;
+			prompt = hookedPrompt;
 
 			let messages: ChatMessage[] | undefined;
 			if (useChatAPI) {
-				messages = await runMessagesHooks(convertChatToJSON(prompt, templates[selectedTemplate]), hookState);
-				if (myId !== activeGenId.current) return;
-				if (hookState.aborted) return false;
+				const hookedMessages = await raceAbort(runMessagesHooks(convertChatToJSON(prompt, templates[selectedTemplate]), hookState));
+				if (ac.signal.aborted || myId !== activeGenId.current) return;
+				if (hookState.aborted || hookedMessages === undefined) return false;
+				messages = hookedMessages;
 			}
 
 			let startTime = 0;

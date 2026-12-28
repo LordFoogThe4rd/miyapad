@@ -84,8 +84,9 @@ async function main() {
 			}
 		},
 	});
+	const safeMode = new URLSearchParams(window.location.search).has('safe');
 	pluginStorage = new PluginStorage(dbAdapter, pluginDb);
-	await pluginStorage.init();
+	await pluginStorage.init({ safeMode });
 
 	const rootEl = document.getElementById('root');
 	if (!rootEl) throw new Error(en['main.rootNotFound']);
@@ -127,7 +128,7 @@ async function main() {
 		CollapsibleGroup,
 	});
 
-	const started = startPlugins(pluginStorage, new URLSearchParams(window.location.search).has('safe'), id => {
+	const started = startPlugins(pluginStorage, safeMode, id => {
 		const record = pluginStorage.plugins[id];
 		return {
 			id,

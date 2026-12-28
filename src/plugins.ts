@@ -78,7 +78,7 @@ export interface PluginToolbarInput {
 	icon: ReactNode | ComponentType;
 	active?: boolean | (() => boolean);
 	disabled?: boolean | (() => boolean);
-	onClick: () => void;
+	onClick: () => void | Promise<void>;
 }
 
 export interface PluginToolbarEntry {
@@ -89,7 +89,7 @@ export interface PluginToolbarEntry {
 	readonly icon: ReactNode | ComponentType;
 	readonly active?: boolean | (() => boolean);
 	readonly disabled?: boolean | (() => boolean);
-	readonly onClick: () => void;
+	readonly onClick: () => void | Promise<void>;
 }
 
 export interface PluginUiSnapshot {
@@ -222,16 +222,38 @@ export interface HostCapabilities {
 export const DEFAULT_PLUGIN_START_TIMEOUT_S = 5;
 export const DEFAULT_PLUGIN_HOOK_TIMEOUT_S = 10;
 
+export class PluginFetchHttpError extends Error {
+	readonly status: number;
+
+	constructor(status: number, message: string) {
+		super(message);
+		this.name = 'PluginFetchHttpError';
+		this.status = status;
+	}
+}
+
+const GITHUB_RELEASE_URL_RE = /^https:\/\/github\.com\/[^/]+\/[^/]+\/releases\//i;
+
 /**
  * Fetches and parses a `.miyaplugin` zip archive from an address.
  * Checks zip magic bytes rather than trusting `Content-Type`.
  */
 export async function fetchPluginFromUrl(url: string, viaServer: boolean): Promise<ParsedPluginArchive> {
-	const res = await fetch(viaServer ? `/proxy-url?url=${encodeURIComponent(url)}` : url, { cache: 'no-store' });
+	let res: Response;
+	try {
+		res = await fetch(viaServer ? `/proxy-url?url=${encodeURIComponent(url)}` : url, { cache: 'no-store' });
+	} catch (err) {
+		if (!viaServer && err instanceof TypeError && GITHUB_RELEASE_URL_RE.test(url)) {
+			throw new Error(
+				'GitHub release downloads are blocked by browser CORS in standalone mode. Download the .miyaplugin file and import it from disk, or run Miyapad in server mode.',
+			);
+		}
+		throw err;
+	}
 	if (res.status === 413) {
 		throw new PluginArchiveError('archive-too-large', 'Plugin archive exceeds the 10 MB limit');
 	}
-	if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
+	if (!res.ok) throw new PluginFetchHttpError(res.status, `${res.status} ${res.statusText}`.trim());
 	if ((res.headers.get('content-type') ?? '').toLowerCase().includes('text/html')) {
 		throw new Error('That address is a web page, not a .miyaplugin archive');
 	}
@@ -320,8 +342,16 @@ export async function runPlugins(
 		.filter(id => checkRequirements(plugins[id].manifest, host).length === 0)
 		.sort((a, b) => comparePlugins(plugins, a, b));
 	// One sentinel for the whole run: once the user skips, it keeps winning the race.
-	const skipPromise = control?.skip.then(() => SKIPPED);
+	let isSkipped = false;
+	const skipPromise = control?.skip.then(() => {
+		isSkipped = true;
+		return SKIPPED;
+	});
 	for (const [index, id] of ordered.entries()) {
+		if (isSkipped || (skipPromise && await Promise.race([skipPromise, Promise.resolve()]) === SKIPPED)) {
+			skipped.push(...ordered.slice(index));
+			break;
+		}
 		const record = plugins[id];
 		control?.onProgress?.(record.manifest.name, index + 1, ordered.length);
 		if (record.manifest.api > SUPPORTED_PLUGIN_API) {
@@ -387,13 +417,16 @@ export async function startPlugins(
 	return { safeMode, switchedOff, ...await runPlugins(pluginStorage.plugins, ids, miyapadFor, control, host, switchOffContainer) };
 }
 
-function makeHookControls(state: HookRunState): { abort: () => void; params: (overrides: Record<string, unknown>) => void } {
+function makeHookControls(
+	state: HookRunState,
+	isLive: () => boolean,
+): { abort: () => void; params: (overrides: Record<string, unknown>) => void } {
 	return {
 		abort: () => {
-			if (!state.dryRun) state.aborted = true;
+			if (isLive() && !state.dryRun) state.aborted = true;
 		},
 		params: (overrides: Record<string, unknown>) => {
-			if (!state.dryRun && overrides && typeof overrides === 'object' && !Array.isArray(overrides)) {
+			if (isLive() && !state.dryRun && overrides && typeof overrides === 'object' && !Array.isArray(overrides)) {
 				Object.assign(state.params, overrides);
 			}
 		},
@@ -405,16 +438,17 @@ function makeHookControls(state: HookRunState): { abort: () => void; params: (ov
  * logged and skipped. Calling `ctx.abort()` stops later hooks and marks `state.aborted`.
  */
 export async function runPromptHooks(prompt: string, state: HookRunState = createHookRunState({ dryRun: false, mode: 'completion' })): Promise<string> {
-	const controls = makeHookControls(state);
-	const ctx: PromptHookContext = {
-		dryRun: state.dryRun,
-		mode: state.mode,
-		abort: controls.abort,
-		params: controls.params,
-	};
 	for (const hook of [...hooks.prompt]) {
 		if (state.aborted) break;
 		const id = (hook as TaggedHook<PromptHook>)[HOOK_PLUGIN_ID];
+		let live = true;
+		const controls = makeHookControls(state, () => live);
+		const ctx: PromptHookContext = {
+			dryRun: state.dryRun,
+			mode: state.mode,
+			abort: controls.abort,
+			params: controls.params,
+		};
 		try {
 			const result = await hook(prompt, ctx);
 			if (state.aborted) break;
@@ -436,6 +470,8 @@ export async function runPromptHooks(prompt: string, state: HookRunState = creat
 			} else {
 				console.error('[plugins] A prompt hook failed, so it was skipped:', e);
 			}
+		} finally {
+			live = false;
 		}
 	}
 	return prompt;
@@ -446,17 +482,18 @@ export async function runPromptHooks(prompt: string, state: HookRunState = creat
  * A hook that throws or returns a non-array is logged and skipped.
  */
 export async function runMessagesHooks(messages: ChatMessage[], state: HookRunState = createHookRunState({ dryRun: false, mode: 'chat' })): Promise<ChatMessage[]> {
-	const controls = makeHookControls(state);
-	const ctx: MessagesHookContext = {
-		dryRun: state.dryRun,
-		abort: controls.abort,
-		params: controls.params,
-	};
 	for (const hook of [...hooks.messages]) {
 		if (state.aborted) break;
 		const id = (hook as TaggedHook<MessagesHook>)[HOOK_PLUGIN_ID];
+		let live = true;
+		const controls = makeHookControls(state, () => live);
+		const ctx: MessagesHookContext = {
+			dryRun: state.dryRun,
+			abort: controls.abort,
+			params: controls.params,
+		};
 		try {
-			const result = await hook(messages, ctx);
+			const result = await hook(structuredClone(messages), ctx);
 			if (state.aborted) break;
 			if (Array.isArray(result)) {
 				messages = result;
@@ -476,6 +513,8 @@ export async function runMessagesHooks(messages: ChatMessage[], state: HookRunSt
 			} else {
 				console.error('[plugins] A messages hook failed, so it was skipped:', e);
 			}
+		} finally {
+			live = false;
 		}
 	}
 	return messages;

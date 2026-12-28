@@ -10,6 +10,7 @@ import {
 	fetchPluginFromUrl,
 	getPluginRuntimeErrors,
 	getPluginUiSnapshot,
+	PluginFetchHttpError,
 	subscribePluginRuntimeErrors,
 	subscribePluginUi,
 	type PluginStartInfo,
@@ -17,7 +18,7 @@ import {
 import { parsePluginArchive, PluginArchiveError, type ParsedPluginArchive } from '../../plugins/archive';
 import { extractChangelogSection } from '../../plugins/changelog';
 import { isHttpUrl, SUPPORTED_PLUGIN_API } from '../../plugins/manifest';
-import { describePluginSource, PluginSourceError, resolvePluginSource } from '../../plugins/sources';
+import { describePluginSource, parsePluginSource, PluginSourceError, resolvePluginSource } from '../../plugins/sources';
 import { usePersistentState } from '../../hooks/usePersistentState';
 import { PluginIdMismatchError, type PluginImportInput, type PluginStorage } from '../../storage/PluginStorage';
 import { Modal } from '../Modal';
@@ -49,6 +50,35 @@ type RowUpdateCheck =
 	| { state: 'up-to-date' }
 	| { state: 'available'; change: string }
 	| { state: 'error'; detail: string };
+
+function isSameManifest(a: PluginManifest, b: PluginManifest): boolean {
+	const reqA = a.requires ?? [];
+	const reqB = b.requires ?? [];
+	return (
+		a.id === b.id
+		&& a.name === b.name
+		&& a.version === b.version
+		&& (a.description ?? '') === (b.description ?? '')
+		&& (a.author ?? '') === (b.author ?? '')
+		&& (a.homepage ?? '') === (b.homepage ?? '')
+		&& (a.minMiyapad ?? '') === (b.minMiyapad ?? '')
+		&& (a.maxMiyapad ?? '') === (b.maxMiyapad ?? '')
+		&& (a.order ?? 0) === (b.order ?? 0)
+		&& (a.api ?? SUPPORTED_PLUGIN_API) === (b.api ?? SUPPORTED_PLUGIN_API)
+		&& a.startTimeout === b.startTimeout
+		&& a.hookTimeout === b.hookTimeout
+		&& reqA.length === reqB.length
+		&& reqA.every((r, i) => r === reqB[i])
+	);
+}
+
+function isSameArchive(archive: ParsedPluginArchive, installed: PluginRecord): boolean {
+	return (
+		archive.code === installed.code
+		&& (archive.changelog ?? '') === (installed.changelog ?? '')
+		&& isSameManifest(archive.manifest, installed.manifest)
+	);
+}
 
 const UPDATE_CHECK_CONCURRENCY = 4;
 
@@ -134,7 +164,7 @@ export function PluginsTab({ pluginStorage, pluginStart, showStartupNotice, isMi
 	const unmountedRef = useRef(false);
 	const batchRunRef = useRef(0);
 	const rowMutationRef = useRef<Record<string, number>>({});
-	const inflightRef = useRef(new Map<string, { url: string; promise: Promise<ParsedPluginArchive> }>());
+	const inflightRef = useRef(new Map<string, { url: string; promise: Promise<{ archive: ParsedPluginArchive; url: string }> }>());
 	const openMenuRef = useRef<HTMLDivElement | null>(null);
 
 	useEffect(() => {
@@ -258,19 +288,46 @@ export function PluginsTab({ pluginStorage, pluginStart, showStartupNotice, isMi
 
 	const bumpRowMutation = (id: string) => {
 		rowMutationRef.current[id] = (rowMutationRef.current[id] ?? 0) + 1;
+		setUpdateChecks(prev => {
+			if (prev[id]?.state !== 'checking') return prev;
+			const { [id]: _, ...rest } = prev;
+			return rest;
+		});
 	};
 
-	const fetchArchiveFor = useCallback((id: string, url: string): Promise<ParsedPluginArchive> => {
+	const fetchArchiveFor = useCallback((id: string, url: string, source?: string): Promise<{ archive: ParsedPluginArchive; url: string }> => {
 		const existing = inflightRef.current.get(id);
 		if (existing && existing.url === url) return existing.promise;
-		const promise = fetchPluginFromUrl(url, isMiyapadEndpoint).finally(() => {
+		const promise = (async () => {
+			try {
+				const archive = await fetchPluginFromUrl(url, isMiyapadEndpoint);
+				return { archive, url };
+			} catch (e) {
+				if (e instanceof PluginFetchHttpError && e.status === 404 && source) {
+					let isLatestRelease = false;
+					try {
+						isLatestRelease = parsePluginSource(source).mode === 'github-latest';
+					} catch {
+						isLatestRelease = false;
+					}
+					if (isLatestRelease) {
+						const resolved = await resolvePluginSource(source, { token: githubToken });
+						if (resolved.url !== url) {
+							const archive = await fetchPluginFromUrl(resolved.url, isMiyapadEndpoint);
+							return { archive, url: resolved.url };
+						}
+					}
+				}
+				throw e;
+			}
+		})().finally(() => {
 			if (inflightRef.current.get(id)?.promise === promise) {
 				inflightRef.current.delete(id);
 			}
 		});
 		inflightRef.current.set(id, { url, promise });
 		return promise;
-	}, [isMiyapadEndpoint]);
+	}, [githubToken, isMiyapadEndpoint]);
 
 	const checkAllUpdates = useCallback(async () => {
 		const currentPlugins = pluginStorage.plugins;
@@ -298,7 +355,7 @@ export function PluginsTab({ pluginStorage, pluginStart, showStartupNotice, isMi
 				const mutationBefore = rowMutationRef.current[id] ?? 0;
 
 				try {
-					const archive = await fetchArchiveFor(id, url);
+					const { archive } = await fetchArchiveFor(id, url, initial.source);
 					if (unmountedRef.current || batchRunRef.current !== runId) return;
 					if ((rowMutationRef.current[id] ?? 0) !== mutationBefore) continue;
 					const latest = pluginStorage.plugins[id];
@@ -306,7 +363,7 @@ export function PluginsTab({ pluginStorage, pluginStart, showStartupNotice, isMi
 
 					if (archive.manifest.id !== id) {
 						setUpdateChecks(prev => ({ ...prev, [id]: { state: 'error', detail: t('plugins.differentPlugin') } }));
-					} else if (archive.code === latest.code && archive.manifest.version === latest.manifest.version) {
+					} else if (isSameArchive(archive, latest)) {
 						setUpdateChecks(prev => ({ ...prev, [id]: { state: 'up-to-date' } }));
 					} else {
 						const change = describeVersionChange(latest.manifest.version, archive.manifest.version);
@@ -505,16 +562,18 @@ export function PluginsTab({ pluginStorage, pluginStart, showStartupNotice, isMi
 		const displayUrl = current.source ?? url;
 		setBusy(b => ({ ...b, [id]: 'update' }));
 		setErrors(({ [id]: _, ...rest }) => rest);
+		const mutationBefore = rowMutationRef.current[id] ?? 0;
 		try {
+			const { archive, url: resolvedUrl } = await fetchArchiveFor(id, url, current.source);
+			if ((rowMutationRef.current[id] ?? 0) !== mutationBefore) return;
 			const latest = pluginStorage.plugins[id] ?? current;
-			const archive = await fetchArchiveFor(id, url);
 			if (archive.manifest.id !== id) {
 				bumpRowMutation(id);
 				setUpdateChecks(prev => ({ ...prev, [id]: { state: 'error', detail: t('plugins.differentPlugin') } }));
 				setErrors(errs => ({ ...errs, [id]: t('plugins.differentPlugin') }));
 				return;
 			}
-			if (archive.code === latest.code && archive.manifest.version === latest.manifest.version) {
+			if (isSameArchive(archive, latest)) {
 				bumpRowMutation(id);
 				setUpdateChecks(prev => ({ ...prev, [id]: { state: 'up-to-date' } }));
 				alert(t('plugins.upToDate', { name: latest.manifest.name }));
@@ -541,6 +600,7 @@ export function PluginsTab({ pluginStorage, pluginStart, showStartupNotice, isMi
 				code: archive.code,
 				manifest: archive.manifest,
 				changelog: archive.changelog,
+				...(resolvedUrl !== url ? { url: resolvedUrl } : {}),
 			});
 			setUpdateChecks(prev => ({ ...prev, [id]: { state: 'up-to-date' } }));
 			clearPluginRuntimeError(id);
@@ -565,8 +625,10 @@ export function PluginsTab({ pluginStorage, pluginStart, showStartupNotice, isMi
 		}
 	};
 
+	const hasActiveOperation = Boolean(importing) || Object.keys(busy).length > 0;
+
 	const reload = async () => {
-		if (reloading) return;
+		if (reloading || hasActiveOperation) return;
 		setReloading(true);
 		await pluginStorage.pending;
 		const url = new URL(window.location.href);
@@ -801,7 +863,7 @@ export function PluginsTab({ pluginStorage, pluginStart, showStartupNotice, isMi
 				<span className=${reloadRequired ? 'is-required' : undefined} role=${reloadRequired ? 'status' : undefined}>
 					${reloadRequired ? t('plugins.reloadRequired') : t('plugins.reloadNote')}
 				</span>
-				<button className=${reloading ? 'processing' : ''} onClick=${reload}>${t('plugins.reload')}</button>
+				<button className=${reloading ? 'processing' : ''} disabled=${reloading || hasActiveOperation} onClick=${reload}>${t('plugins.reload')}</button>
 			</div>
 			${deleteTargetId && plugins[deleteTargetId] && html`
 				<${Modal}

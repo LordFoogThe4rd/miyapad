@@ -14,6 +14,10 @@ export interface WorkerQueryRequest {
     mode: 'query' | 'exec';
 }
 
+export type WorkerMessage =
+    | { type: 'ready' }
+    | WorkerQueryResponse;
+
 export interface WorkerQueryResponse {
     reqId: number;
     ok: boolean;
@@ -36,12 +40,24 @@ function isSqliteCorrupt(err: unknown): boolean {
  * quoted text like `SELECT 'vacuum'` while still catching `VACUUM` / `VACUUM INTO`.
  */
 export function containsVacuumKeyword(sql: string): boolean {
-    const stripped = sql
-        .replace(/'(?:''|[^'])*'/g, "''")
-        .replace(/"(?:""|[^"])*"/g, '""')
-        .replace(/--[^\r\n]*/g, ' ')
-        .replace(/\/\*[\s\S]*?\*\//g, ' ');
+    // One pass so the leftmost token wins and a quote inside a comment is not read as a string.
+    const stripped = sql.replace(
+        /'(?:''|[^'])*'|"(?:""|[^"])*"|--[^\r\n]*|\/\*[\s\S]*?(?:\*\/|$)/g,
+        ' ',
+    );
     return /\bVACUUM\b/i.test(stripped);
+}
+
+function serializeRow(rawRow: Record<string, unknown>): Record<string, unknown> {
+    const plain: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(rawRow)) {
+        if (value instanceof Uint8Array) {
+            plain[key] = Buffer.from(value.buffer, value.byteOffset, value.byteLength).toString('base64');
+        } else {
+            plain[key] = value;
+        }
+    }
+    return plain;
 }
 
 function normalizeParam(value: string | number | boolean | null): string | number | null {
@@ -153,7 +169,7 @@ function runWorkerEntry(): void {
                     });
                     return;
                 }
-                const plain = Object.assign({}, rawRow) as Record<string, unknown>;
+                const plain = serializeRow(rawRow as Record<string, unknown>);
                 const serialized = JSON.stringify(plain);
                 totalBytes += Buffer.byteLength(serialized, 'utf8') + (rows.length > 0 ? 1 : 0);
                 if (totalBytes > MAX_RESULT_BYTES) {
@@ -194,6 +210,8 @@ function runWorkerEntry(): void {
         closeDb();
         process.exit(0);
     });
+
+    process.send({ type: 'ready' });
 }
 
 runWorkerEntry();

@@ -1,4 +1,4 @@
-import { unzipSync } from 'fflate';
+import { Unzip, UnzipInflate, UnzipPassThrough } from 'fflate';
 import { ManifestValidationError, parseManifest } from './manifest';
 
 export const MAX_ARCHIVE_BYTES = 10 * 1024 * 1024;
@@ -48,6 +48,23 @@ export function isZipBytes(bytes: Uint8Array): boolean {
 	);
 }
 
+/** Checks that the buffer has a ZIP End of Central Directory (EOCD) record (`PK\x05\x06`). */
+function hasZipEocd(bytes: Uint8Array): boolean {
+	if (bytes.byteLength < 22) return false;
+	const minOffset = Math.max(0, bytes.byteLength - 65557);
+	for (let i = bytes.byteLength - 22; i >= minOffset; i--) {
+		if (
+			bytes[i] === 0x50 &&
+			bytes[i + 1] === 0x4b &&
+			bytes[i + 2] === 0x05 &&
+			bytes[i + 3] === 0x06
+		) {
+			return true;
+		}
+	}
+	return false;
+}
+
 /**
  * Unpacks and validates a `.miyaplugin` zip archive without executing plugin code.
  * Only `manifest.json`, `main.js` and `CHANGELOG.md` are read; all other paths are ignored.
@@ -56,39 +73,76 @@ export function parsePluginArchive(bytes: Uint8Array): ParsedPluginArchive {
 	if (bytes.byteLength > MAX_ARCHIVE_BYTES) {
 		throw new PluginArchiveError('archive-too-large', 'Plugin archive exceeds the 10 MB limit');
 	}
-	if (!isZipBytes(bytes)) {
+	if (!isZipBytes(bytes) || !hasZipEocd(bytes)) {
 		throw new PluginArchiveError('not-zip', 'Not a valid .miyaplugin zip archive');
 	}
 
-	let entries: Record<string, Uint8Array>;
+	const entries: Record<string, Uint8Array> = {};
 	let declaredTotal = 0;
+	let actualTotal = 0;
+	let streamError: unknown = null;
+
+	const unzipper = new Unzip();
+	unzipper.register(UnzipInflate);
+	unzipper.register(UnzipPassThrough);
+	unzipper.onfile = file => {
+		if (streamError) return;
+		if (typeof file.originalSize === 'number') {
+			if (file.originalSize > MAX_ENTRY_BYTES) {
+				streamError = new PluginArchiveError('entry-too-large', `Archive entry "${file.name}" exceeds the 2 MB limit`);
+				return;
+			}
+			declaredTotal += file.originalSize;
+			if (declaredTotal > MAX_DECOMPRESSED_BYTES) {
+				streamError = new PluginArchiveError('decompressed-too-large', 'Decompressed archive exceeds the 20 MB limit');
+				return;
+			}
+		}
+		if (!ALLOWED_ENTRIES.has(file.name)) return;
+
+		const chunks: Uint8Array[] = [];
+		let entryBytes = 0;
+		file.ondata = (err, chunk, final) => {
+			if (streamError) return;
+			if (err) {
+				streamError = err;
+				return;
+			}
+			entryBytes += chunk.byteLength;
+			if (entryBytes > MAX_ENTRY_BYTES) {
+				streamError = new PluginArchiveError('entry-too-large', `Archive entry "${file.name}" exceeds the 2 MB limit`);
+				file.terminate();
+				return;
+			}
+			actualTotal += chunk.byteLength;
+			if (actualTotal > MAX_DECOMPRESSED_BYTES) {
+				streamError = new PluginArchiveError('decompressed-too-large', 'Decompressed archive exceeds the 20 MB limit');
+				file.terminate();
+				return;
+			}
+			if (chunk.byteLength > 0) chunks.push(chunk);
+			if (final) {
+				const merged = new Uint8Array(entryBytes);
+				let offset = 0;
+				for (const part of chunks) {
+					merged.set(part, offset);
+					offset += part.byteLength;
+				}
+				entries[file.name] = merged;
+			}
+		};
+		file.start();
+	};
+
 	try {
-		entries = unzipSync(bytes, {
-			filter(file) {
-				if (file.originalSize > MAX_ENTRY_BYTES) {
-					throw new PluginArchiveError('entry-too-large', `Archive entry "${file.name}" exceeds the 2 MB limit`);
-				}
-				declaredTotal += file.originalSize;
-				if (declaredTotal > MAX_DECOMPRESSED_BYTES) {
-					throw new PluginArchiveError('decompressed-too-large', 'Decompressed archive exceeds the 20 MB limit');
-				}
-				return ALLOWED_ENTRIES.has(file.name);
-			},
-		});
+		unzipper.push(bytes, true);
 	} catch (e) {
 		if (e instanceof PluginArchiveError) throw e;
 		throw new PluginArchiveError('not-zip', 'Could not read .miyaplugin zip archive');
 	}
-
-	let actualTotal = 0;
-	for (const [name, data] of Object.entries(entries)) {
-		if (data.byteLength > MAX_ENTRY_BYTES) {
-			throw new PluginArchiveError('entry-too-large', `Archive entry "${name}" exceeds the 2 MB limit`);
-		}
-		actualTotal += data.byteLength;
-		if (actualTotal > MAX_DECOMPRESSED_BYTES) {
-			throw new PluginArchiveError('decompressed-too-large', 'Decompressed archive exceeds the 20 MB limit');
-		}
+	if (streamError) {
+		if (streamError instanceof PluginArchiveError) throw streamError;
+		throw new PluginArchiveError('not-zip', 'Could not read .miyaplugin zip archive');
 	}
 
 	const rawManifest = entries['manifest.json'];
