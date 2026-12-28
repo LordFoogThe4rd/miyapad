@@ -85,6 +85,16 @@ describe('plugin-db-worker', () => {
             manager.rawQuery('sec', 'ns', "/* it's a block comment */ VACUUM INTO 'outside.db'; SELECT 'a'", [], 'exec'),
         ).rejects.toThrow(/VACUUM/i);
 
+        await expect(
+            manager.rawQuery('sec', 'ns', "INSERT INTO t VALUES ('bracket'); SELECT 1 AS [it's]; VACUUM INTO 'outside.db'; SELECT 'a'", [], 'exec'),
+        ).rejects.toThrow(/VACUUM/i);
+
+        await expect(
+            manager.rawQuery('sec', 'ns', "INSERT INTO t VALUES ('backtick'); SELECT 1 AS `it's`; VACUUM INTO 'outside.db'; SELECT 'a'", [], 'exec'),
+        ).rejects.toThrow(/VACUUM/i);
+
+        expect(await manager.rawQuery('sec', 'ns', 'SELECT x FROM t', [], 'query')).toEqual([]);
+
         expect(containsVacuumKeyword("SELECT 'vacuum' AS label")).toBe(false);
         const literal = await manager.rawQuery('sec', 'ns', "SELECT 'vacuum' AS label", [], 'query');
         expect(literal).toEqual([{ label: 'vacuum' }]);

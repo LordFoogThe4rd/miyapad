@@ -117,6 +117,7 @@ export class PluginDbManager {
             db = new DatabaseSync(filePath, { allowExtension: false });
             db.enableDefensive(true);
             db.exec('PRAGMA journal_mode = WAL');
+            db.exec('PRAGMA busy_timeout = 1000');
             db.exec('PRAGMA case_sensitive_like = ON');
             db.exec('CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value BLOB)');
             this.#open.set(id, db);

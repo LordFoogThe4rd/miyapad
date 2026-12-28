@@ -41,9 +41,9 @@ function isSqliteCorrupt(err: unknown): boolean {
  * quoted text like `SELECT 'vacuum'` while still catching `VACUUM` / `VACUUM INTO`.
  */
 export function containsVacuumKeyword(sql: string): boolean {
-    // One pass so the leftmost token wins and a quote inside a comment is not read as a string.
+    // One pass so the leftmost token wins and a quote inside a comment or identifier is not read as a string.
     const stripped = sql.replace(
-        /'(?:''|[^'])*'|"(?:""|[^"])*"|--[^\r\n]*|\/\*[\s\S]*?(?:\*\/|$)/g,
+        /'(?:''|[^'])*'|"(?:""|[^"])*"|`(?:``|[^`])*`|\[[^\]]*\]|--[^\r\n]*|\/\*[\s\S]*?(?:\*\/|$)/g,
         ' ',
     );
     return /\bVACUUM\b/i.test(stripped);
