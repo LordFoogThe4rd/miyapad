@@ -500,6 +500,14 @@ export function PromptContainer({ sidebarHeight }: PromptContainerProps) {
 		<div
 			className=${`prompt-workspace is-toolbar-${toolbarLayout}`}
 			style=${{ marginBottom: isMobile ? sidebarHeight + 'px' : 0 }}>
+			<${EditorToolbar}
+				layout=${toolbarLayout}
+				sessionTitle=${sessionTitle}
+				editorMode=${editorMode}
+				onOpenPreferences=${() => toggleModal("preferences")}
+				onOpenSearch=${() => toggleModal("searchAndReplace")}
+				onToggleMarkdown=${() => setEditorMode((m: 'source' | 'wysiwyg') => m === 'source' ? 'wysiwyg' : 'source')}
+				onTakeScreenshot=${takeScreenshot}/>
 			<div ref=${promptContainerRef} id="prompt-container" onMouseMove=${onEditorMouseMove}>
 				<div ref=${editorRef} id="pm-editor" />
 				<${SearchAndReplaceWidget}
@@ -514,14 +522,6 @@ export function PromptContainer({ sidebarHeight }: PromptContainerProps) {
 					closeModal=${() => closeModal("screenshot")}
 					screenshot=${screenshot}/>
 			</div>
-			<${EditorToolbar}
-				layout=${toolbarLayout}
-				sessionTitle=${sessionTitle}
-				editorMode=${editorMode}
-				onOpenPreferences=${() => toggleModal("preferences")}
-				onOpenSearch=${() => toggleModal("searchAndReplace")}
-				onToggleMarkdown=${() => setEditorMode((m: 'source' | 'wysiwyg') => m === 'source' ? 'wysiwyg' : 'source')}
-				onTakeScreenshot=${takeScreenshot}/>
 		</div>
 	`;
 }
