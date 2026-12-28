@@ -16,6 +16,7 @@ export interface WorkerQueryRequest {
 
 export type WorkerMessage =
     | { type: 'ready' }
+    | { type: 'init-error'; unreadable?: boolean; message: string }
     | WorkerQueryResponse;
 
 export interface WorkerQueryResponse {
@@ -210,6 +211,26 @@ function runWorkerEntry(): void {
         closeDb();
         process.exit(0);
     });
+
+    try {
+        getDb();
+    } catch (err) {
+        closeDb();
+        const initError: WorkerMessage = isSqliteCorrupt(err)
+            ? {
+                type: 'init-error',
+                unreadable: true,
+                message: `Container "${id}" is unreadable: ${(err as Error).message}`,
+            }
+            : {
+                type: 'init-error',
+                message: (err as Error).message || 'Failed to open plugin database',
+            };
+        process.send(initError, () => {
+            process.exit(1);
+        });
+        return;
+    }
 
     process.send({ type: 'ready' });
 }

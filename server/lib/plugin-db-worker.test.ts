@@ -1,10 +1,12 @@
 // @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { fork } from 'child_process';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { PluginDbManager, PluginQueryInputError } from './plugin-db.js';
-import { containsVacuumKeyword, MAX_PARAMS, MAX_ROWS, MAX_SQL_BYTES } from './plugin-db-worker.js';
+import { DatabaseSync } from 'node:sqlite';
+import { PluginContainerError, PluginDbManager, PluginQueryInputError } from './plugin-db.js';
+import { containsVacuumKeyword, MAX_PARAMS, MAX_ROWS, MAX_SQL_BYTES, type WorkerMessage } from './plugin-db-worker.js';
 
 let dir: string;
 let manager: PluginDbManager;
@@ -158,5 +160,72 @@ describe('plugin-db-worker', () => {
                 'query',
             ),
         ).rejects.toThrow(PluginQueryInputError);
+    });
+
+    it('initializes the database before sending ready and reports corrupt containers as PluginContainerError', async () => {
+        const dbFile = path.join(dir, 'plugins', 'eager.db');
+        const workerPath = path.resolve(import.meta.dirname, 'plugin-db-worker.ts');
+        const child = fork(workerPath, [], {
+            execArgv: [],
+            env: {
+                ...process.env,
+                MIYAPAD_PLUGIN_DB_PATH: dbFile,
+                MIYAPAD_PLUGIN_DB_ID: 'eager',
+            },
+            stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+        });
+        try {
+            const firstMsg = await new Promise<WorkerMessage>((resolve, reject) => {
+                child.once('message', (msg: WorkerMessage) => resolve(msg));
+                child.once('error', reject);
+                child.once('exit', (code) => reject(new Error(`Worker exited early (${code})`)));
+            });
+            expect(firstMsg).toEqual({ type: 'ready' });
+            expect(fs.existsSync(dbFile)).toBe(true);
+
+            // Database and kv table must already be initialized before any query is sent.
+            const inspect = new DatabaseSync(dbFile, { readOnly: true });
+            try {
+                const table = inspect.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'kv'").get();
+                expect(table).toEqual({ name: 'kv' });
+            } finally {
+                inspect.close();
+            }
+        } finally {
+            child.disconnect();
+            await new Promise<void>(resolve => child.once('exit', () => resolve()));
+        }
+
+        const corruptPath = path.join(dir, 'plugins', 'corrupt.db');
+        fs.mkdirSync(path.dirname(corruptPath), { recursive: true });
+        fs.writeFileSync(corruptPath, 'not a sqlite database');
+
+        await expect(
+            manager.rawQuery('corrupt', 'ns', 'SELECT 1', [], 'query'),
+        ).rejects.toThrow(PluginContainerError);
+    });
+
+    it('does not count slow worker initialization against queryTimeoutMs', async () => {
+        const slowWorkerPath = path.join(dir, 'slow-init-worker.mjs');
+        fs.writeFileSync(slowWorkerPath, `
+            process.on('message', (msg) => {
+                process.send({ reqId: msg.reqId, ok: true, rows: [{ ok: 1 }] });
+            });
+            process.on('disconnect', () => process.exit(0));
+            setTimeout(() => {
+                process.send({ type: 'ready' });
+            }, 250);
+        `);
+
+        const slowManager = new PluginDbManager(path.join(dir, 'plugins'), {
+            queryTimeoutMs: 100,
+            workerPath: slowWorkerPath,
+        });
+        try {
+            const rows = await slowManager.rawQuery('slowinit', 'ns', 'SELECT 1 AS ok', [], 'query');
+            expect(rows).toEqual([{ ok: 1 }]);
+        } finally {
+            await slowManager.closeAll();
+        }
     });
 });

@@ -284,10 +284,32 @@ export class PluginDbManager {
                 worker.off('exit', onExit);
             };
             const onReady = (msg: WorkerMessage): void => {
-                if (settled || !('type' in msg) || msg.type !== 'ready') return;
-                settled = true;
-                cleanup();
-                resolve();
+                if (settled || !('type' in msg)) return;
+                if (msg.type === 'ready') {
+                    settled = true;
+                    cleanup();
+                    resolve();
+                    return;
+                }
+                if (msg.type === 'init-error') {
+                    settled = true;
+                    cleanup();
+                    if (slot.worker === worker) {
+                        slot.worker = null;
+                        slot.ready = null;
+                    }
+                    void this.#trackTerminate(slot, worker, false);
+                    if (msg.unreadable) {
+                        const cached = this.#open.get(id);
+                        if (cached) {
+                            this.#open.delete(id);
+                            try { cached.close(); } catch { /* ignore */ }
+                        }
+                        reject(new PluginContainerError(id, msg.message || `Container "${id}" is unreadable`));
+                        return;
+                    }
+                    reject(new Error(msg.message || 'Failed to initialize plugin SQL worker'));
+                }
             };
             const onError = (err: Error): void => {
                 if (slot.worker === worker) {
