@@ -49,7 +49,7 @@ export function containsVacuumKeyword(sql: string): boolean {
 }
 
 function serializeRow(rawRow: Record<string, unknown>): Record<string, unknown> {
-    const plain: Record<string, unknown> = {};
+    const plain: Record<string, unknown> = Object.create(null);
     for (const [key, value] of Object.entries(rawRow)) {
         if (value instanceof Uint8Array) {
             plain[key] = Buffer.from(value.buffer, value.byteOffset, value.byteLength).toString('base64');

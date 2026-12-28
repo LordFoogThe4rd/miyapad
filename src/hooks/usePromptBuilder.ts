@@ -212,11 +212,18 @@ export function usePromptBuilder() {
 		const depthInjections = expandedInjections.filter(inj => inj.position === 'depth');
 		const afterInjections = expandedInjections.filter(inj => inj.position === 'after');
 
+		const workingContextOrder = memoryTokens.contextOrder && memoryTokens.contextOrder !== ""
+			? memoryTokens.contextOrder
+			: defaultPresets.memoryTokens.contextOrder;
+
 		const persistentContextChars = Object.values(contextReplacements)
 			.filter(value => typeof value === 'string')
 			.join('').length;
+		const emittedPersistentContextChars = Object.entries(contextReplacements)
+			.filter(([key, value]) => typeof value === 'string' && workingContextOrder.includes(key))
+			.reduce((sum, [, value]) => sum + value.length, 0);
 		const totalBudgetChars = Math.max(0, Math.round(contextLength * defaultPresets.tokenRatio));
-		let remainingInjectionBudget = Math.max(0, totalBudgetChars - persistentContextChars);
+		let remainingInjectionBudget = Math.max(0, totalBudgetChars - emittedPersistentContextChars);
 
 		const fitInjectionText = (text: string): string => {
 			if (remainingInjectionBudget <= 0 || text.length === 0) return '';
@@ -310,10 +317,6 @@ export function usePromptBuilder() {
 
 		// add the final replacement
 		contextReplacements["{prompt}"] = promptSection;
-
-		const workingContextOrder = memoryTokens.contextOrder && memoryTokens.contextOrder !== ""
-			? memoryTokens.contextOrder
-			: defaultPresets.memoryTokens.contextOrder;
 
 		// assemble context in order:
 		// the context is (1) split by line, (2) persistent context placeholders are 

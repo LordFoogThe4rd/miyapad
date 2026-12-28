@@ -43,6 +43,20 @@ const getDbFileMtime = (dbPath: string): number | null => {
     }
 };
 
+const partialArchives = new Set<string>();
+
+const pruneOldPartialBackups = (dir: string, keepFilename?: string) => {
+    for (const file of [...partialArchives]) {
+        if (file === keepFilename) continue;
+        partialArchives.delete(file);
+        try {
+            fs.unlinkSync(path.join(dir, file));
+        } catch {
+            // Already removed or rotated out.
+        }
+    }
+};
+
 const rotateBackups = (dir: string, keep: number) => {
     let files: string[];
     try {
@@ -272,9 +286,12 @@ const runBackup = (db: Database, dbPath: string, dir: string, keep: number, last
         return;
     }
 
+    const isPartial = skippedPlugins > 0;
+    const archiveFilename = `${backupName}.7z`;
+
     compressToArchive(
         tmpPath,
-        backupPath + '.7z',
+        path.join(dir, archiveFilename),
         backupName,
         pluginEntries.length > 0 ? { cwd: stageDir, files: pluginEntries } : null,
         (err: Error | null) => {
@@ -283,12 +300,17 @@ const runBackup = (db: Database, dbPath: string, dir: string, keep: number, last
                 console.error("Backup: compression failed:", err.message);
                 return;
             }
-            if (skippedPlugins === 0) {
-                lastSignatureRef.current = currentSignature;
-            }
             lastBackupAt = Date.now();
-            console.log(`Backup created: ${backupName}.7z`);
-            rotateBackups(dir, keep);
+            console.log(`Backup created: ${archiveFilename}`);
+            if (isPartial) {
+                // Keep only the latest partial archive and never rotate out complete archives.
+                partialArchives.add(archiveFilename);
+                pruneOldPartialBackups(dir, archiveFilename);
+            } else {
+                lastSignatureRef.current = currentSignature;
+                pruneOldPartialBackups(dir);
+                rotateBackups(dir, keep);
+            }
         },
     );
 };

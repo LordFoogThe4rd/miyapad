@@ -104,12 +104,30 @@ function transactionAbortError(tx: IDBTransaction): Error {
 	return tx.error ?? new DOMException('Transaction aborted', 'AbortError');
 }
 
+let importLockQueue: Promise<void> = Promise.resolve();
+
+/**
+ * Serializes full-database import/rollback operations against all `PluginDatabase` operations
+ * so concurrent plugin writes cannot interleave with snapshot or rollback.
+ */
+export function withPluginImportLock<T>(work: () => Promise<T>): Promise<T> {
+	const prev = importLockQueue;
+	const run = prev.then(work, work);
+	importLockQueue = run.then(() => undefined, () => undefined);
+	return run;
+}
+
 /** Exports non-empty `miyapad-plugin-<id>` IndexedDB containers as `plugin:<id>` store arrays. */
 export async function exportPluginContainers(
 	knownPluginIds: Iterable<string> = [],
+	options: { onlyKnown?: boolean } = {},
 ): Promise<Record<string, { key: IDBValidKey; value: unknown }[]>> {
 	const ids = new Set<string>();
-	if (typeof indexedDB !== 'undefined' && typeof indexedDB.databases === 'function') {
+	if (options.onlyKnown) {
+		for (const id of knownPluginIds) {
+			if (isValidPluginId(id)) ids.add(id);
+		}
+	} else if (typeof indexedDB !== 'undefined' && typeof indexedDB.databases === 'function') {
 		try {
 			const dbs = await indexedDB.databases();
 			for (const info of dbs) {
@@ -236,7 +254,16 @@ export class PluginDatabase {
 
 	#enqueue<T>(id: string, work: () => Promise<T>): Promise<T> {
 		const prev = this.#queues.get(id) ?? Promise.resolve();
-		const run = prev.then(work, work);
+		const run = prev.then(
+			async () => {
+				await importLockQueue;
+				return work();
+			},
+			async () => {
+				await importLockQueue;
+				return work();
+			},
+		);
 		this.#queues.set(id, run.then(() => undefined, () => undefined));
 		return run;
 	}
