@@ -2,6 +2,7 @@ declare namespace NodeJS {
     interface ProcessEnv {
         MIYAPAD_PORT?: string;
         MIYAPAD_HOST?: string;
+        MIYAPAD_ALLOWED_HOSTS?: string;
         MIYAPAD_LOGIN?: string;
         MIYAPAD_PASSWORD?: string;
         MIYAPAD_STORAGE_PATH?: string;

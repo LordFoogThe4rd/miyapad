@@ -61,7 +61,7 @@ Global data saved by plugins lives outside `web-session-storage.db` in `plugins/
 
 ## Request Hardening
 
-The server answers a request only when its `Host` is `localhost`, a loopback address, the `--host` value, or a name listed in `--allowedHosts`. Everything else gets a 403. A page on another site can aim its own domain at `127.0.0.1`, so the `Host` it sends is the one thing that gives it away. List the name you reach Miyapad by when something in front of it (a reverse proxy, a mesh hostname) passes a different one.
+The server answers a request only when its `Host` is `localhost`, a loopback address, the `--host` value, or a name listed in `--allowedHosts`, and (when an `Origin` header is present) its `Origin` uses `http:` or `https:` and matches that `Host` (name and port). Everything else gets a 403. A page on another site can aim its own domain at `127.0.0.1` (blocked by `Host`) or send cross-origin requests directly to `127.0.0.1` (blocked by `Origin`). List the name you reach Miyapad by when something in front of it (a reverse proxy, a mesh hostname) passes a different one.
 
 It sends no CORS headers either, so another site can neither read answers from your Miyapad nor use it as a proxy for another API from your browser.
 
