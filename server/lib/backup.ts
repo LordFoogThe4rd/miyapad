@@ -43,16 +43,24 @@ const getDbFileMtime = (dbPath: string): number | null => {
     }
 };
 
-const partialArchives = new Set<string>();
+const PARTIAL_BACKUP_SUFFIX = '.partial.backup.7z';
 
-const pruneOldPartialBackups = (dir: string, keepFilename?: string) => {
-    for (const file of [...partialArchives]) {
-        if (file === keepFilename) continue;
-        partialArchives.delete(file);
+const rotatePartialBackups = (dir: string, keepPartial: number) => {
+    let files: string[];
+    try {
+        files = fs.readdirSync(dir)
+            .filter(f => f.endsWith(PARTIAL_BACKUP_SUFFIX))
+            .sort()
+            .reverse();
+    } catch {
+        return;
+    }
+
+    for (const file of files.slice(keepPartial)) {
         try {
             fs.unlinkSync(path.join(dir, file));
-        } catch {
-            // Already removed or rotated out.
+        } catch (err) {
+            console.error(`Failed to remove old partial backup ${file}:`, (err as Error).message);
         }
     }
 };
@@ -62,7 +70,8 @@ const rotateBackups = (dir: string, keep: number) => {
     try {
         files = fs.readdirSync(dir)
             // .gz is matched too so backups written before the switch to 7-Zip still age out.
-            .filter(f => /\.backup\.(7z|gz)$/.test(f))
+            // Partial archives are rotated separately so they never evict complete backups.
+            .filter(f => /\.backup\.(7z|gz)$/.test(f) && !f.endsWith(PARTIAL_BACKUP_SUFFIX))
             .sort()
             .reverse();
     } catch {
@@ -287,12 +296,13 @@ const runBackup = (db: Database, dbPath: string, dir: string, keep: number, last
     }
 
     const isPartial = skippedPlugins > 0;
-    const archiveFilename = `${backupName}.7z`;
+    const entryName = isPartial ? backupName.replace(/\.backup$/, '.partial.backup') : backupName;
+    const archiveFilename = `${entryName}.7z`;
 
     compressToArchive(
         tmpPath,
         path.join(dir, archiveFilename),
-        backupName,
+        entryName,
         pluginEntries.length > 0 ? { cwd: stageDir, files: pluginEntries } : null,
         (err: Error | null) => {
             cleanup();
@@ -303,12 +313,11 @@ const runBackup = (db: Database, dbPath: string, dir: string, keep: number, last
             lastBackupAt = Date.now();
             console.log(`Backup created: ${archiveFilename}`);
             if (isPartial) {
-                // Keep only the latest partial archive and never rotate out complete archives.
-                partialArchives.add(archiveFilename);
-                pruneOldPartialBackups(dir, archiveFilename);
+                // Keep only the latest partial archive across restarts and never rotate out complete archives.
+                rotatePartialBackups(dir, 1);
             } else {
                 lastSignatureRef.current = currentSignature;
-                pruneOldPartialBackups(dir);
+                rotatePartialBackups(dir, 0);
                 rotateBackups(dir, keep);
             }
         },
