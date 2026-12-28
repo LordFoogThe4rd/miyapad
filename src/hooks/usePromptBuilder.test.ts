@@ -2,6 +2,8 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 import { renderHook, cleanup } from '@testing-library/react';
 import { usePromptBuilder } from './usePromptBuilder';
 import { defaultTemplates } from '../defaults/templates';
+import { defaultPresets } from '../defaults/presets';
+import { pluginContext } from '../plugins/context';
 
 const { settings, generation } = vi.hoisted(() => ({
 	settings: {} as Record<string, any>,
@@ -33,6 +35,7 @@ function setup(prompt: string | PromptChunk[], overrides: Record<string, any> = 
 const wi = (keys: string[], text: string, search: string | number = '') => ({ keys, text, search });
 
 afterEach(() => {
+	pluginContext.clear();
 	cleanup();
 	vi.restoreAllMocks();
 });
@@ -200,6 +203,32 @@ describe('memory, author\'s note and context order', () => {
 		const withMemory = setup(prompt, { contextLength: 10, memoryTokens: { ...memory, prefix: '', suffix: '' } }).finalPromptText;
 		expect(withMemory.startsWith('Remember this.')).toBe(true);
 		expect(withMemory.length).toBe(bare.length);
+	});
+
+	it('reserves space for the author\'s note and its newline separator when fitting plugin injections', () => {
+		const contextLength = 10;
+		const budget = Math.round(contextLength * defaultPresets.tokenRatio);
+		pluginContext.forPlugin('test').setInjection('pre', { position: 'before', text: 'x'.repeat(budget) });
+
+		const out = setup('p', {
+			contextLength,
+			memoryTokens: { contextOrder: '{prompt}', prefix: '', text: '', suffix: '' },
+			authorNoteTokens: { prefix: '', text: 'A', suffix: '' },
+			authorNoteDepth: 0,
+		});
+		expect(out.finalPromptText.length).toBeLessThanOrEqual(budget);
+		expect(out.finalPromptText).toBe(`${'x'.repeat(budget - 2)}\nA`);
+
+		pluginContext.clear();
+		pluginContext.forPlugin('test').setInjection('post', { position: 'after', text: 'y'.repeat(budget) });
+		const outAfter = setup('p', {
+			contextLength,
+			memoryTokens: { contextOrder: '{prompt}', prefix: '', text: '', suffix: '' },
+			authorNoteTokens: { prefix: '', text: 'A', suffix: '' },
+			authorNoteDepth: 0,
+		});
+		expect(outAfter.finalPromptText.length).toBeLessThanOrEqual(budget);
+		expect(outAfter.finalPromptText).toBe(`A\n${'y'.repeat(budget - 2)}`);
 	});
 });
 

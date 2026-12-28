@@ -222,34 +222,54 @@ export function usePromptBuilder() {
 		const emittedPersistentContextChars = Object.entries(contextReplacements)
 			.filter(([key, value]) => typeof value === 'string' && workingContextOrder.includes(key))
 			.reduce((sum, [, value]) => sum + value.length, 0);
+		const authorNoteChars = workingContextOrder.includes('{prompt}') ? assembledAuthorNote.length : 0;
 		const totalBudgetChars = Math.max(0, Math.round(contextLength * defaultPresets.tokenRatio));
-		let remainingInjectionBudget = Math.max(0, totalBudgetChars - emittedPersistentContextChars);
+		let remainingInjectionBudget = Math.max(0, totalBudgetChars - emittedPersistentContextChars - authorNoteChars);
 
-		const fitInjectionText = (text: string): string => {
-			if (remainingInjectionBudget <= 0 || text.length === 0) return '';
-			if (text.length <= remainingInjectionBudget) {
+		const fitInjectionText = (text: string, maxBudget = remainingInjectionBudget): string => {
+			const limit = Math.min(remainingInjectionBudget, Math.max(0, maxBudget));
+			if (limit <= 0 || text.length === 0) return '';
+			if (text.length <= limit) {
 				remainingInjectionBudget -= text.length;
 				return text;
 			}
-			const trimmed = text.slice(0, remainingInjectionBudget);
-			remainingInjectionBudget = 0;
+			const trimmed = text.slice(0, limit);
+			remainingInjectionBudget -= trimmed.length;
 			return trimmed;
 		};
 
 		const rawBeforeBlock = joinInjections(beforeInjections);
 		const rawAfterBlock = joinInjections(afterInjections);
-		const beforeBlock = fitInjectionText(rawBeforeBlock);
-		if (beforeBlock.length > 0 && !beforeBlock.endsWith('\n') && (depthInjections.length > 0 || rawAfterBlock.length > 0) && remainingInjectionBudget > 0) {
+		const reserveBeforeAuthorSep = authorNoteChars > 0
+			&& rawBeforeBlock.length > 0
+			&& !(rawBeforeBlock.length <= remainingInjectionBudget && rawBeforeBlock.endsWith('\n'));
+		const beforeBlock = fitInjectionText(
+			rawBeforeBlock,
+			reserveBeforeAuthorSep ? remainingInjectionBudget - 1 : remainingInjectionBudget,
+		);
+		if (
+			beforeBlock.length > 0
+			&& !beforeBlock.endsWith('\n')
+			&& (authorNoteChars > 0 || depthInjections.length > 0 || rawAfterBlock.length > 0)
+			&& remainingInjectionBudget > 0
+		) {
 			remainingInjectionBudget -= 1;
 		}
 		const fittedDepthInjections = depthInjections
 			.map(inj => ({ ...inj, text: fitInjectionText(inj.text) }))
 			.filter(inj => inj.text.length > 0);
-		if (rawAfterBlock.length > 0 && (beforeBlock.length > 0 || fittedDepthInjections.length > 0) && remainingInjectionBudget > 0) {
-			const prevTail = fittedDepthInjections.length > 0
-				? fittedDepthInjections[fittedDepthInjections.length - 1].text
-				: beforeBlock;
-			if (!prevTail.endsWith('\n')) {
+		if (
+			rawAfterBlock.length > 0
+			&& (beforeBlock.length > 0 || fittedDepthInjections.length > 0 || authorNoteChars > 0)
+			&& remainingInjectionBudget > 0
+		) {
+			const needsAfterSep = fittedDepthInjections.length > 0
+				? !fittedDepthInjections[fittedDepthInjections.length - 1].text.endsWith('\n')
+					|| (authorNoteChars > 0 && !assembledAuthorNote.endsWith('\n'))
+				: authorNoteChars > 0
+					? !assembledAuthorNote.endsWith('\n')
+					: !beforeBlock.endsWith('\n');
+			if (needsAfterSep) {
 				remainingInjectionBudget -= 1;
 			}
 		}
