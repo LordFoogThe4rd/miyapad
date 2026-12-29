@@ -28,6 +28,15 @@ describe('createHostCheckMiddleware', () => {
         expect(run(middleware, 'Miyapad.Example.com:8080').next).toHaveBeenCalledOnce();
     });
 
+    it('matches bare IPv6 allowedHosts against bracketed request Host and Origin', () => {
+        const middleware = createHostCheckMiddleware(['FD00::1']);
+        expect(run(middleware, '[fd00::1]:3000').next).toHaveBeenCalledOnce();
+        expect(run(middleware, '[FD00::1]').next).toHaveBeenCalledOnce();
+        expect(run(middleware, '[fd00::1]:3000', 'http://[fd00::1]:3000').next).toHaveBeenCalledOnce();
+        expect(run(middleware, '[fd00::2]:3000').next).not.toHaveBeenCalled();
+        expect(run(middleware, 'fd00:3000').next).not.toHaveBeenCalled();
+    });
+
     it('refuses every other host, a missing one included', () => {
         const middleware = createHostCheckMiddleware(['miyapad.example.com']);
         for (const host of [undefined, '', 'evil.example', 'evil.example:3000', '192.168.1.5:3000', 'localhost.evil.example']) {

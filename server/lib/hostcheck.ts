@@ -1,12 +1,18 @@
 import type { Request, Response, NextFunction } from 'express';
 
 /** Hosts that reach a server bound to loopback, whatever a caller types. */
-const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
 
-/** `example.com:3000` → `example.com`, `[::1]:3000` → `[::1]`. */
+/** `example.com:3000` → `example.com`, `[::1]:3000` → `[::1]`, `fd00::1` → `[fd00::1]`. */
 const hostname = (host: string) => {
-    const end = host.startsWith('[') ? host.indexOf(']') + 1 : host.indexOf(':');
-    return (end === -1 ? host : end > 0 ? host.slice(0, end) : '').toLowerCase();
+    if (host.startsWith('[')) {
+        const end = host.indexOf(']');
+        return end === -1 ? '' : host.slice(0, end + 1).toLowerCase();
+    }
+    const firstColon = host.indexOf(':');
+    if (firstColon === -1) return host.toLowerCase();
+    if (host.indexOf(':', firstColon + 1) !== -1) return `[${host.toLowerCase()}]`;
+    return host.slice(0, firstColon).toLowerCase();
 };
 
 const hasNoExtraParts = (url: URL) =>
