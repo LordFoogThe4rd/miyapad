@@ -65,7 +65,6 @@ export default function(app: Express): void {
             if (response.headers['content-type']) {
                 res.set('Content-Type', response.headers['content-type'] as string);
             }
-            res.set('Access-Control-Allow-Origin', '*');
             res.set('Cache-Control', 'public, max-age=86400');
             res.send(Buffer.from(response.data as ArrayBuffer));
         } catch (e: unknown) {
@@ -120,7 +119,10 @@ export default function(app: Express): void {
             });
 
             const upstream = response.data as Readable;
-            res.set(response.headers as Record<string, string>);
+            const headers = Object.fromEntries(
+                Object.entries(response.headers).filter(([name]) => !name.toLowerCase().startsWith('access-control-'))
+            );
+            res.set(headers as Record<string, string>);
             upstream.on('error', () => {
                 if (res.headersSent) res.destroy();
                 else res.status(502).json({ error: 'Error reading from target server.' });
