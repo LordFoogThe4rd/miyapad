@@ -12,6 +12,7 @@
 
 ### Fixed
 
+- Server now rejects requests with unrecognized `Host` or mismatched `Origin` headers and no longer sends CORS headers; use `--allowedHosts` for reverse proxies or custom hostnames
 - Unified corner rounding across modals, menus, tooltips, and toolbar buttons
 - The server no longer crashes if the AI backend drops the connection mid-generation while proxying a stream
 

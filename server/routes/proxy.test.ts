@@ -108,12 +108,16 @@ describe('proxy handlers', () => {
     it('posts the body under the target path and streams the answer back', async () => {
         answer = (req, res) => {
             res.setHeader('X-Request-Id', 'abc');
+            res.setHeader('Access-Control-Allow-Origin', '*');
+            res.setHeader('Access-Control-Allow-Credentials', 'true');
             res.write('data: 1\n\n');
             res.end('data: 2\n\n');
         };
         const res = await call('/proxy/v1/completions', { method: 'POST', body: { prompt: 'hi' } });
         expect(res.status).toBe(200);
         expect(res.headers.get('x-request-id')).toBe('abc');
+        expect(res.headers.get('access-control-allow-origin')).toBeNull();
+        expect(res.headers.get('access-control-allow-credentials')).toBeNull();
         expect(await res.text()).toBe('data: 1\n\ndata: 2\n\n');
         expect(seen).toHaveLength(1);
         expect(seen[0]).toMatchObject({ method: 'POST', url: '/api/v1/completions', body: { prompt: 'hi' } });
@@ -234,12 +238,12 @@ describe('proxy handlers', () => {
     describe('/proxy-url', () => {
         const image = (url: string) => fetch(`${proxy.url}/proxy-url?url=${encodeURIComponent(url)}`, { redirect: 'manual' });
 
-        it('fetches an image and lets any page cache it for a day', async () => {
+        it('fetches an image, caches it for a day, and sends no CORS headers', async () => {
             answer = (req, res) => { res.type('png').end(Buffer.from([1, 2, 3])); };
             const res = await image(upstream.url + '/cat.png');
             expect(res.status).toBe(200);
             expect(res.headers.get('content-type')).toBe('image/png');
-            expect(res.headers.get('access-control-allow-origin')).toBe('*');
+            expect(res.headers.get('access-control-allow-origin')).toBeNull();
             expect(res.headers.get('cache-control')).toBe('public, max-age=86400');
             expect([...new Uint8Array(await res.arrayBuffer())]).toEqual([1, 2, 3]);
         });
