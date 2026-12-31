@@ -144,7 +144,7 @@ describe('posAtCoords / coordsAtPos (hit-testing)', () => {
 	// jsdom cannot lay out text, so stub the ProseMirror view's coordinate
 	// lookups and assert the adapter's PM<->flat-offset conversions on top.
 	function stubPosAtCoords(view: EditorView, pmPos: number) {
-		return vi.spyOn(view, 'posAtCoords').mockReturnValue({ pos: pmPos, inside: -1 });
+		return vi.spyOn(view, 'posAtCoords').mockReturnValue({ pos: pmPos, inside: -1, affinity: 0 });
 	}
 
 	it('resolves PM positions to flat offsets across multiline prompts', () => {
