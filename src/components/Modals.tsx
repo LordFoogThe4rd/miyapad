@@ -1,5 +1,5 @@
 import { html } from 'htm/react';
-import { Fragment, useEffect, useState } from 'react';
+import { Fragment, useEffect, useState, useSyncExternalStore } from 'react';
 import { useSettings } from '../contexts/SettingsContext';
 import { useGeneration } from '../contexts/GenerationContext';
 import { usePersistentContextHandlers } from '../hooks/useTokenCounters';
@@ -31,12 +31,15 @@ import { SessionHistoryModal } from './modals/SessionHistoryModal';
 import { StatisticsModal } from './modals/StatisticsModal';
 import { AboutModal } from './modals/AboutModal';
 import { QuickSwitcher } from './QuickSwitcher';
+import { createHookRunState, getPluginUiSnapshot, hooks, runMessagesHooks, runPromptHooks, subscribePluginUi } from '../plugins';
+import type { GenerationMode } from '../plugins/events';
+import { PluginErrorBoundary } from './PluginErrorBoundary';
 import { EditorContextMenu } from './EditorContextMenu';
 import type { ContextMenuItem, ModalsProps } from '../types/components';
 
 export function Modals({ toggleModal, currentThemeName, setCurrentThemeName, allThemes, setAllThemes, applyChatTemplate }: ModalsProps) {
 	const t = useT();
-	const { endpoint, setEndpointAPIKey, endpointAPIKey, endpointAPI, endpointModel, setEndpointModel, templates, selectedTemplate, setSelectedTemplate, templatesImport, setTemplates, templateStorage, grammar, setGrammar, isMiyapadEndpoint, sessionStorage, locale, setLocale, fontSizeMultiplier, setFontSizeMultiplier, spellCheck, setSpellCheck, attachSidebar, setAttachSidebar, preserveCursorPosition, setPreserveCursorPosition, tokenHighlightMode, setTokenHighlightMode, tokenColorMode, setTokenColorMode, showProbsMode, setShowProbsMode, ttsEnabled, setTTSEnabled, ttsVoiceId, setTTSVoiceId, ttsPitch, setTTSPitch, ttsRate, setTTSRate, ttsVolume, setTTSVolume, ttsSpeakInputs, setTTSSpeakInputs, ttsMaxUserInput, setTTSMaxUserInput, historyKeep, setHistoryKeep, historyDeletionThreshold, setHistoryDeletionThreshold, historyBeforeGenerate, setHistoryBeforeGenerate, useChatAPI, setUseChatAPI, memoryTokens, authorNoteTokens, authorNoteDepth, setAuthorNoteDepth, worldInfo, setWorldInfo, sillyTarvernWorldInfoJSON, setSillyTarvernWorldInfoJSON, logitBias, setLogitBias, templateList, setTemplateList,
+	const { endpoint, setEndpointAPIKey, endpointAPIKey, endpointAPI, endpointModel, setEndpointModel, templates, selectedTemplate, setSelectedTemplate, templatesImport, setTemplates, templateStorage, grammar, setGrammar, isMiyapadEndpoint, sessionStorage, locale, setLocale, fontSizeMultiplier, setFontSizeMultiplier, spellCheck, setSpellCheck, attachSidebar, setAttachSidebar, preserveCursorPosition, setPreserveCursorPosition, tokenHighlightMode, setTokenHighlightMode, tokenColorMode, setTokenColorMode, showProbsMode, setShowProbsMode, ttsEnabled, setTTSEnabled, ttsVoiceId, setTTSVoiceId, ttsPitch, setTTSPitch, ttsRate, setTTSRate, ttsVolume, setTTSVolume, ttsSpeakInputs, setTTSSpeakInputs, ttsMaxUserInput, setTTSMaxUserInput, historyKeep, setHistoryKeep, historyDeletionThreshold, setHistoryDeletionThreshold, historyBeforeGenerate, setHistoryBeforeGenerate, chatMode, useChatAPI, setUseChatAPI, memoryTokens, authorNoteTokens, authorNoteDepth, setAuthorNoteDepth, worldInfo, setWorldInfo, sillyTarvernWorldInfoJSON, setSillyTarvernWorldInfoJSON, logitBias, setLogitBias, templateList, setTemplateList,
 		screenshotIncludeSessionName, setScreenshotIncludeSessionName,
 		screenshotIncludeDate, setScreenshotIncludeDate,
 		screenshotBackgroundUrl, setScreenshotBackgroundUrl,
@@ -52,15 +55,17 @@ export function Modals({ toggleModal, currentThemeName, setCurrentThemeName, all
 		screenshotModelAvatarUrl, setScreenshotModelAvatarUrl,
 		connections, setConnections, selectedConnectionId,
 		samplerPresets, setSamplerPresets, selectedSamplerPresetId,
-		stoppingStringsError, drySequenceBreakersError, bannedTokensError, openaiPresets
+		stoppingStringsError, drySequenceBreakersError, bannedTokensError, openaiPresets,
+		pluginStorage, pluginStart
 	} = useSettings();
 	const { cancel, modalState, closeModal, openModal, undoStack, redoStack, instructModalState, setInstructModalState, promptEditorView, replaceEditorText, lastError, sessionEndpointConnecting, predictStartTokens, tokens, memoryTokenCount, worldInfoTokenCount, authorNoteTokenCount, contextMenuState, setContextMenuState, setTriggerPredict, sessionEndpointError, setRejectedAPIKey } = useGeneration();
 
 	const { handleauthorNoteTokensChange, handleMemoryTokensChange } = usePersistentContextHandlers();
-	const { promptText, finalPromptText, convertChatToJSON } = usePromptBuilder();
+	const { promptText, fimPromptInfo, finalPromptText, convertChatToJSON } = usePromptBuilder();
 	const { listTTSVoices, ttsStop } = useTTS();
 	const { ttsAvailable } = useGeneration();
 	const { predict, undoAndPredict, undo, redo } = useGenerationLogic();
+	const { modals: pluginModals } = useSyncExternalStore(subscribePluginUi, getPluginUiSnapshot);
 
 
 
@@ -111,6 +116,12 @@ export function Modals({ toggleModal, currentThemeName, setCurrentThemeName, all
 	};
 
 	const { insertTemplate } = useInsertTemplate();
+
+	// Plugins switched off at startup: open Preferences on the Plugins tab, with the notice until it's closed.
+	const [showPluginNotice, setShowPluginNotice] = useState(pluginStart.switchedOff.length > 0);
+	useEffect(() => {
+		if (showPluginNotice) openModal('preferences');
+	}, []);
 
 	// handle instruct modal result
 	useEffect(() => {
@@ -262,12 +273,18 @@ export function Modals({ toggleModal, currentThemeName, setCurrentThemeName, all
 			{ label: t('preferences.exportFullDB'), action: handleExportDB, disabled: false },
 			{ label: t('preferences.importFullDB'), action: handleImportDB, disabled: false },
 		] : []),
+		// Plugins push onto this whenever they like, so it's read on every render. A malformed entry is left out.
+		...hooks.commands
+			.filter(c => typeof c?.label === 'string' && typeof c.action === 'function')
+			.map(c => ({ label: c.label, action: c.action, disabled: false })),
 	];
 
 	return html`<${Fragment}>
 		<${PreferencesModal}
 			isOpen=${modalState.preferences}
-			closeModal=${() => closeModal("preferences")}
+			closeModal=${() => { closeModal("preferences"); setShowPluginNotice(false); }}
+			initialTab=${showPluginNotice ? 'plugins' : 'general'}
+			showPluginNotice=${showPluginNotice}
 			settings=${{
 				locale, setLocale,
 				fontSizeMultiplier, setFontSizeMultiplier,
@@ -285,7 +302,7 @@ export function Modals({ toggleModal, currentThemeName, setCurrentThemeName, all
 				ttsSpeakInputs, setTTSSpeakInputs,
 				ttsMaxUserInput, setTTSMaxUserInput,
 				historyKeep, setHistoryKeep, historyDeletionThreshold, setHistoryDeletionThreshold, historyBeforeGenerate, setHistoryBeforeGenerate,
-				isMiyapadEndpoint, sessionStorage, cancel, listTTSVoices, ttsStop, ttsAvailable, handleExportDB, handleImportDB, exportPrompt,
+				isMiyapadEndpoint, sessionStorage, pluginStorage, pluginStart, cancel, listTTSVoices, ttsStop, ttsAvailable, handleExportDB, handleImportDB, exportPrompt,
 				useServerTokenization, setUseServerTokenization, tokenizerModel, setTokenizerModel,
 				screenshotIncludeSessionName, setScreenshotIncludeSessionName,
 				screenshotIncludeDate, setScreenshotIncludeDate,
@@ -329,6 +346,16 @@ export function Modals({ toggleModal, currentThemeName, setCurrentThemeName, all
 			authorNoteTokenCount=${authorNoteTokenCount}
 			handleMemoryTokensChange=${handleMemoryTokensChange}
 			finalPromptText=${useChatAPI ? JSON.stringify(convertChatToJSON(finalPromptText, templates[selectedTemplate]), null, 4) : finalPromptText}
+			previewWithPlugins=${async () => {
+				const mode: GenerationMode = fimPromptInfo ? 'fill' : (useChatAPI || chatMode) ? 'chat' : 'completion';
+				const hookState = createHookRunState({ dryRun: true, mode });
+				const hooked = await runPromptHooks(finalPromptText, hookState);
+				if (useChatAPI) {
+					const messages = await runMessagesHooks(convertChatToJSON(hooked, templates[selectedTemplate]), hookState);
+					return JSON.stringify(messages, null, 4);
+				}
+				return hooked;
+			}}
 			defaultPresets=${defaultPresets}
 			cancel=${cancel}
 			apiConfig=${{ sessionStorage, endpoint, endpointAPI, endpointAPIKey, isMiyapadEndpoint, useServerTokenization }}/>
@@ -480,6 +507,11 @@ export function Modals({ toggleModal, currentThemeName, setCurrentThemeName, all
 			x=${contextMenuState.x}
 			y=${contextMenuState.y}
 			menuItems=${editorMenuItems}/>
+
+		${pluginModals.map((entry, idx) => html`
+			<${PluginErrorBoundary} key=${`${entry.id}:${idx}`} id=${entry.id}>
+				<${entry.Component}/>
+			</${PluginErrorBoundary}>`)}
 
 		${sessionEndpointError && html`
 			<div className="modal-overlay">

@@ -1,7 +1,29 @@
-export class IndexedDBAdapter {
-	dbName: string = 'MiyaPad';
+import { exportPluginContainers, importPluginContainers, withPluginImportLock } from './PluginDatabase';
 
-	constructor() {
+export const DEFAULT_IDB_STORES = [
+	'Sessions',
+	'Templates',
+	'Names',
+	'Themes',
+	'Connections',
+	'SamplerPresets',
+	'SessionHistory',
+	'Plugins',
+] as const;
+
+export class IndexedDBAdapter {
+	dbName: string;
+	dbVersion: number;
+	storeNames: readonly string[];
+
+	constructor(
+		dbName = 'MiyaPad',
+		dbVersion = 9,
+		storeNames: readonly string[] = DEFAULT_IDB_STORES,
+	) {
+		this.dbName = dbName;
+		this.dbVersion = dbVersion;
+		this.storeNames = storeNames;
 	}
 
 	async init() {
@@ -27,7 +49,7 @@ export class IndexedDBAdapter {
 
 	async openDatabase(): Promise<IDBDatabase> {
 		return new Promise((resolve, reject) => {
-			const openRequest = indexedDB.open(this.dbName, 7);
+			const openRequest = indexedDB.open(this.dbName, this.dbVersion);
 
 			openRequest.onerror = () => reject(openRequest.error);
 			openRequest.onsuccess = () => resolve(openRequest.result);
@@ -37,33 +59,35 @@ export class IndexedDBAdapter {
 				const db = request.result;
 				const transaction = request.transaction!;
 
-				for (const storeName of ["Sessions", "Templates", "Names", "Themes", "Connections", "SamplerPresets", "SessionHistory"]) {
+				for (const storeName of this.storeNames) {
 					if (!db.objectStoreNames.contains(storeName)) {
 						db.createObjectStore(storeName);
 					}
 				}
 
-				switch (event.oldVersion) {
-					case 2:
-						// NameStore has been introduced in version 3.
-						const sessionsStore = transaction.objectStore("Sessions");
-						const namesStore = transaction.objectStore("Names");
+				if (!this.storeNames.includes('PluginData') && db.objectStoreNames.contains('PluginData')) {
+					db.deleteObjectStore('PluginData');
+				}
 
-						sessionsStore.openCursor().onsuccess = (e: Event) => {
-							const cursor = (e.target as IDBRequest<IDBCursorWithValue | null>).result;
-							if (cursor) {
-								const sessionData = cursor.value;
-								const sessionId = cursor.key;
+				if (event.oldVersion === 2 && db.objectStoreNames.contains('Sessions') && db.objectStoreNames.contains('Names')) {
+					// NameStore has been introduced in version 3.
+					const sessionsStore = transaction.objectStore("Sessions");
+					const namesStore = transaction.objectStore("Names");
 
-								if (sessionData && sessionData.name && typeof sessionId === 'number') {
-									namesStore.add(sessionData.name, sessionId);
-									delete sessionData.name;
-									cursor.update(sessionData);
-								}
-								cursor.continue();
+					sessionsStore.openCursor().onsuccess = (e: Event) => {
+						const cursor = (e.target as IDBRequest<IDBCursorWithValue | null>).result;
+						if (cursor) {
+							const sessionData = cursor.value;
+							const sessionId = cursor.key;
+
+							if (sessionData && sessionData.name && typeof sessionId === 'number') {
+								namesStore.add(sessionData.name, sessionId);
+								delete sessionData.name;
+								cursor.update(sessionData);
 							}
-						};
-						break;
+							cursor.continue();
+						}
+					};
 				}
 			};
 			openRequest.onblocked = () => console.warn('Request was blocked');
@@ -233,35 +257,77 @@ export class IndexedDBAdapter {
 			});
 		}
 
+		const knownPluginIds = Array.isArray(exportObject.Plugins)
+			? exportObject.Plugins.map((item: { key: unknown }) => String(item.key))
+			: [];
+		Object.assign(exportObject, await exportPluginContainers(knownPluginIds));
+
 		return exportObject;
 	}
 
 	async importDatabase(data: any) {
-		const db = await this.openDatabase();
-		const storeNames = Array.from(db.objectStoreNames);
-		const transaction = db.transaction(storeNames, 'readwrite');
+		return withPluginImportLock(async () => {
+			const pluginData = data && typeof data === 'object' ? (data as Record<string, unknown>) : null;
+			const pluginIds = pluginData
+				? Object.keys(pluginData)
+					.filter(key => key.startsWith('plugin:') && Array.isArray(pluginData[key]))
+					.map(key => key.slice('plugin:'.length))
+				: [];
 
-		transaction.onerror = (event: Event) => {
-			console.error("Transaction error:", (event.target as IDBTransaction).error);
-		};
-
-		for (const storeName of storeNames) {
-			if (data[storeName]) {
-				const store = transaction.objectStore(storeName);
-				store.clear();
-				for (const item of data[storeName]) {
-					store.put(item.value, item.key);
+			// Snapshot and restore only the plugin containers present in the import payload before
+			// mutating the main database, while holding the import lock so plugin writes cannot interleave.
+			// If snapshotting any target container fails, abort before writing any container or main store.
+			let previousContainers: Record<string, { key: IDBValidKey; value: unknown }[]> | null = null;
+			if (pluginData && pluginIds.length > 0) {
+				const existing = await exportPluginContainers(pluginIds, { onlyKnown: true });
+				previousContainers = {};
+				for (const id of pluginIds) {
+					previousContainers[`plugin:${id}`] = existing[`plugin:${id}`] ?? [];
+				}
+				try {
+					await importPluginContainers(pluginData);
+				} catch (err) {
+					await importPluginContainers(previousContainers).catch(() => {});
+					throw err;
 				}
 			}
-		}
 
-		return new Promise((resolve, reject) => {
-			transaction.oncomplete = () => {
-				resolve(undefined);
-			};
-			transaction.onerror = (event: Event) => {
-				reject((event.target as IDBTransaction).error);
-			};
+			try {
+				const db = await this.openDatabase();
+				const storeNames = Array.from(db.objectStoreNames);
+				const transaction = db.transaction(storeNames, 'readwrite');
+
+				transaction.onerror = (event: Event) => {
+					console.error("Transaction error:", (event.target as IDBTransaction).error);
+				};
+
+				for (const storeName of storeNames) {
+					if (data[storeName]) {
+						const store = transaction.objectStore(storeName);
+						store.clear();
+						for (const item of data[storeName]) {
+							store.put(item.value, item.key);
+						}
+					}
+				}
+
+				await new Promise((resolve, reject) => {
+					transaction.oncomplete = () => {
+						resolve(undefined);
+					};
+					transaction.onerror = (event: Event) => {
+						reject((event.target as IDBTransaction).error);
+					};
+					transaction.onabort = (event: Event) => {
+						reject((event.target as IDBTransaction).error ?? new DOMException('Transaction aborted', 'AbortError'));
+					};
+				});
+			} catch (err) {
+				if (previousContainers) {
+					await importPluginContainers(previousContainers).catch(() => {});
+				}
+				throw err;
+			}
 		});
 	}
 }

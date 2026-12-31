@@ -2,8 +2,17 @@
 
 ## [???] - unreleased
 
+### Added
+
+- Plugin system: install `.miyaplugin` archives from files, URLs, or GitHub in Preferences → Plugins, with update checks, isolated storage, custom UI slots, and generation hooks (start with `?safe` to disable plugins)
+
+### Changed
+
+- Moved editor action buttons (Preferences, Search & Replace, Markdown Mode, Take Screenshot) into a grouped toolbar rail on the left of the editor (top bar on narrow screens)
+
 ### Fixed
 
+- Unified corner rounding across modals, menus, tooltips, and toolbar buttons
 - The server no longer crashes if the AI backend drops the connection mid-generation while proxying a stream
 
 ## [2.10.0] - 2026-11-29

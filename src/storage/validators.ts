@@ -1,3 +1,5 @@
+import { isHttpUrl, isValidPluginId, isValidPluginVersion } from '../plugins/manifest';
+
 function isOptionalString(value: unknown): value is string | undefined {
   return value === undefined || typeof value === 'string';
 }
@@ -84,4 +86,53 @@ export function coerceThemeData(value: unknown): ThemeData | null {
     className: value.className,
     css: value.css,
   };
+}
+
+function coerceStoredManifest(value: unknown, fallbackId?: string): PluginManifest | null {
+  if (!isRecord(value)) return null;
+  const id = isValidPluginId(value.id) ? value.id : isValidPluginId(fallbackId) ? fallbackId : undefined;
+  if (!id) return null;
+  if (typeof value.name !== 'string' || value.name.trim().length === 0) return null;
+  if (!isValidPluginVersion(value.version)) return null;
+
+  const manifest: PluginManifest = {
+    id,
+    name: value.name,
+    version: value.version,
+    order: typeof value.order === 'number' && Number.isSafeInteger(value.order) ? value.order : 0,
+    api: typeof value.api === 'number' && Number.isSafeInteger(value.api) && value.api >= 1 ? value.api : 1,
+  };
+  if (typeof value.description === 'string') manifest.description = value.description;
+  if (typeof value.author === 'string') manifest.author = value.author;
+  if (typeof value.homepage === 'string' && isHttpUrl(value.homepage)) manifest.homepage = value.homepage;
+  if (isValidPluginVersion(value.minMiyapad)) manifest.minMiyapad = value.minMiyapad;
+  if (isValidPluginVersion(value.maxMiyapad)) manifest.maxMiyapad = value.maxMiyapad;
+  for (const key of ['startTimeout', 'hookTimeout'] as const) {
+    const field = value[key];
+    if (typeof field === 'number' && Number.isFinite(field) && field > 0) manifest[key] = field;
+  }
+  if (Array.isArray(value.requires)) {
+    const reqs = Array.from(new Set(value.requires.filter((r): r is PluginCapability => r === 'server')));
+    if (reqs.length > 0) manifest.requires = reqs;
+  }
+  return manifest;
+}
+
+export function coercePluginRecord(value: unknown, key?: string): PluginRecord | null {
+  if (!isRecord(value)) return null;
+  if (typeof value.code !== 'string' || typeof value.enabled !== 'boolean') return null;
+
+  const manifest = coerceStoredManifest(value.manifest, key);
+  if (!manifest) return null;
+
+  const record: PluginRecord = {
+    code: value.code,
+    enabled: value.enabled,
+    manifest,
+  };
+  for (const fieldKey of ['allowedVersion', 'url', 'source', 'changelog'] as const) {
+    const field = value[fieldKey];
+    if (typeof field === 'string') record[fieldKey] = field;
+  }
+  return record;
 }

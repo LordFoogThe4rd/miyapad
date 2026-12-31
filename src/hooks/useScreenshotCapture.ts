@@ -32,9 +32,12 @@ export function useScreenshotCapture() {
 		try {
 			let fetchUrl = url;
 			if (sessionStorage?.sessionEndpoint) {
-				fetchUrl = `${sessionStorage.sessionEndpoint}/proxy-image?url=${encodeURIComponent(url)}`;
+				fetchUrl = `${sessionStorage.sessionEndpoint}/proxy-url?url=${encodeURIComponent(url)}`;
 			}
 			const response = await fetch(fetchUrl);
+			if (!response.ok) {
+				throw new Error(`Failed to fetch image (${response.status} ${response.statusText})`);
+			}
 			const blob = await response.blob();
 			return new Promise((resolve, reject) => {
 				const reader = new FileReader();

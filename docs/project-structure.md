@@ -18,13 +18,16 @@ miyapad/
 ├── server/                        # Node.js backend server
 │   ├── lib/                       # Core modules (database, auth, utils)
 │   │   ├── auth.ts                # Basic Auth middleware factory
-│   │   ├── backup.ts              # Auto-backup with VACUUM INTO, data_version check, rotation
+│   │   ├── backup.ts              # Auto-backup with VACUUM INTO (main DB + plugins/*.db), rotation
 │   │   ├── database.ts            # DB connection, migrations, zstd setup, maintenance
+│   │   ├── plugin-db.ts           # Per-plugin node:sqlite container manager (plugins/<id>.db) and SQL worker pool
+│   │   ├── plugin-db-worker.ts    # Worker process for authorized, capped, timed-out plugin raw SQL
 │   │   ├── update.ts              # Cached GitHub latest-release check for the update feature
 │   │   └── utils.ts               # Helpers (column names, store-name normalization, header filters)
 │   ├── routes/                    # Express route handlers by concern
-│   │   ├── data.ts                # /load, /save, /rename, /all, /sessions, /delete
-│   │   ├── proxy.ts               # /proxy, /proxy/* (GET/POST/DELETE), /proxy-image
+│   │   ├── data.ts                # /load, /save, /rename, /all, /sessions, /delete, /batch
+│   │   ├── plugin-db.ts           # /plugin-db/* KV, raw SQL, and container-delete endpoints
+│   │   ├── proxy.ts               # /proxy, /proxy/* (GET/POST/DELETE), /proxy-url
 │   │   ├── system.ts              # /version, /vacuum, /log
 │   │   ├── tokenizer.ts           # /api/v1/tokenizer/* endpoints
 │   │   └── zstd.ts                # /zstd_* management endpoints
@@ -44,20 +47,22 @@ miyapad/
     ├── App.tsx                    # Root component orchestrating providers
     ├── AppLayout.tsx              # Core app shell and layout setup
     ├── constants.ts               # Application-wide constants and enum definitions
-    ├── main.tsx                   # Entry point; detects database adapter and renders
+    ├── main.tsx                   # Entry point; detects database adapter, starts plugins and renders
+    ├── plugins.ts                 # Plugin hooks, header parsing, version check and startup loader
     ├── polyfills.ts               # Browser polyfills
     ├── version.ts                 # Generated (gitignored) — exports APP_VERSION from package.json
     ├── worldinfo.ts               # World info / lorebook data structures
-    ├── api/                       # API modules for backends (.ts)
-    ├── components/                # React components (Modals, Sidebar, controls, icons — .tsx)
+    ├── api/                       # API modules for backends and shared request builder (request.ts)
+    ├── components/                # React components (Modals, Sidebar, EditorToolbar, PluginErrorBoundary, controls, icons — .tsx)
     ├── contexts/                  # SettingsContext.tsx and GenerationContext.tsx
-    ├── css/                       # CSS partials (22 files, imported by styles.css)
+    ├── css/                       # CSS partials (24 files, imported by styles.css)
     ├── defaults/                  # Hardcoded defaults (.ts) — presets.ts, prompt.ts, templates.ts, themes.ts
     ├── editor/                    # ProseMirror prompt editor (.ts) — schema, React<->PM sync, adapter, decoration plugins
     ├── hooks/                     # Custom hooks (.ts)
     ├── i18n/                      # UI localization — context.tsx (provider + useT), locales.ts (registry), {code}.json string tables
     ├── importer/                  # Preset importers (.ts) — SillyTavern, NovelAI
-    ├── storage/                   # Storage adapters (.ts) — IndexedDB, Server REST API, etc.
+    ├── plugins/                   # Plugin manifest, archive, changelog, URL sources, events, context, sessionData, generate (.ts)
+    ├── storage/                   # Storage adapters (.ts) — IndexedDB, Server REST API, PluginDatabase, etc.
     ├── types/                     # Ambient type declarations (.d.ts) — api, components, contexts, storage, defaults, global
     ├── utils/                     # Helpers (.ts) — regex, strings, errors
     └── styles.css                 # Entry point that @imports all css/ partials
