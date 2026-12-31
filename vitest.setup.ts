@@ -1,3 +1,5 @@
+import { ReadableStream, TextDecoderStream } from 'node:stream/web';
+
 // Node 25 exposes a method-less `localStorage` stub when no `--localstorage-file`
 // path is given, and vitest's jsdom population skips `localStorage` because the
 // key already exists on globalThis. Install a working in-memory Storage so tests
@@ -12,3 +14,12 @@ const storage: Storage = {
 	setItem: (key: string, value: string) => { store.set(key, String(value)); },
 };
 Object.defineProperty(globalThis, 'localStorage', { value: storage, configurable: true });
+
+// Vitest's jsdom VM environment (`pool: 'vmThreads'`) does not expose Node's
+// Web Streams globals on the VM window.
+if (typeof globalThis.ReadableStream === 'undefined') {
+	Object.defineProperty(globalThis, 'ReadableStream', { value: ReadableStream, configurable: true });
+}
+if (typeof globalThis.TextDecoderStream === 'undefined') {
+	Object.defineProperty(globalThis, 'TextDecoderStream', { value: TextDecoderStream, configurable: true });
+}

@@ -2,6 +2,7 @@ import { defineConfig } from 'vitest/config';
 
 export default defineConfig({
 	test: {
+		pool: 'vmThreads',
 		environment: 'jsdom',
 		include: ['src/**/*.{test,spec}.{ts,tsx}', 'server/**/*.test.ts'],
 		exclude: ['**/node_modules/**'],
