@@ -363,6 +363,12 @@ describe('openaiCompletion', () => {
 		await expect(collect(openaiCompletion({ endpoint }))).resolves.toEqual([{ content: 'from llama' }]);
 	});
 
+	it('yields nothing for a non-streamed completion with an empty choices array', async () => {
+		fetchMock.mockResolvedValue(ok({ choices: [] }));
+
+		await expect(collect(openaiCompletion({ endpoint }))).resolves.toEqual([]);
+	});
+
 	it('streams text, with probabilities in either shape', async () => {
 		fetchMock.mockResolvedValue(sse(
 			{ choices: [{ text: 'He', logprobs: { top_logprobs: [{ He: Math.log(0.5), Ha: Math.log(0.5) }] } }] },
@@ -443,6 +449,12 @@ describe('openaiChatCompletion', () => {
 		fetchMock.mockResolvedValue({ ok: false, status: 401, json: async () => ({ error: { message: 'Invalid API key' } }) });
 
 		await expect(collect(openaiChatCompletion({ endpoint }))).rejects.toThrow('Invalid API key');
+	});
+
+	it('yields nothing for a non-streamed chat completion with an empty choices array', async () => {
+		fetchMock.mockResolvedValue(ok({ choices: [] }));
+
+		await expect(collect(openaiChatCompletion({ endpoint }))).resolves.toEqual([]);
 	});
 });
 

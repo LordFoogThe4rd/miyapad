@@ -387,7 +387,7 @@ export async function* openaiCompletion({ endpoint, endpointAPIKey, proxyEndpoin
 		yield* yieldTokens(parseEventStream(res.body) as AsyncIterable<OpenaiStreamChunk>);
 	} else {
 		const { content, choices } = await res.json();
-		if (choices?.[0].logprobs?.tokens) {
+		if (choices?.[0]?.logprobs?.tokens) {
 			const logprobs = choices[0].logprobs;
 			const tokensArr = logprobs.tokens as string[];
 			const chunks: OpenaiStreamChunk[] = tokensArr.map((token, i) => ({
@@ -397,7 +397,7 @@ export async function* openaiCompletion({ endpoint, endpointAPIKey, proxyEndpoin
 				}]
 			}));
 			yield* yieldTokens(chunks);
-		} else if (choices?.[0].text) {
+		} else if (choices?.[0]?.text) {
 			yield { content: choices[0].text };
 		} else if (content) { // llama.cpp specific?
 			yield { content };
@@ -525,7 +525,7 @@ export async function* openaiChatCompletion({ endpoint, endpointAPIKey, proxyEnd
 		yield* yieldTokens(parseEventStream(res.body) as AsyncIterable<OpenaiChatChunk>);
 	} else {
 		const { choices } = await res.json();
-		const chunks = choices?.[0].logprobs?.content;
+		const chunks = choices?.[0]?.logprobs?.content;
 
 		if (chunks?.length) {
 			const formattedChunks: OpenaiChatChunk[] = chunks.map((chunk: { token: string; top_logprobs: LogprobToken[] }) => ({
@@ -535,7 +535,7 @@ export async function* openaiChatCompletion({ endpoint, endpointAPIKey, proxyEnd
 				}]
 			}));
 			yield* yieldTokens(openaiBufferUtf8Stream(formattedChunks));
-		} else if (choices?.[0].message?.content) {
+		} else if (choices?.[0]?.message?.content) {
 			yield { content: choices[0].message.content };
 		}
 	}
