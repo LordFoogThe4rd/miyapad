@@ -1,4 +1,4 @@
-import { parseEventStream, applyTemperatureToProbs } from './common';
+import { parseEventStream, mapStreamChunks, applyTemperatureToProbs } from './common';
 
 export async function koboldCppTokenCount({ endpoint, endpointAPIKey, proxyEndpoint, signal, ...options }: TokenCounterParams) {
 	const res = await fetch(`${proxyEndpoint ?? endpoint}/api/extra/tokencount`, {
@@ -92,16 +92,27 @@ export async function* koboldCppCompletion({ endpoint, endpointAPIKey, proxyEndp
 		top_logprobs?: Record<string, LogprobToken>;
 	}
 
-	async function* yieldTokens(chunks: AnyIterable<KoboldCppChunk>) {
-		for await (const chunk of chunks) {
+	function yieldTokens(chunks: AnyIterable<KoboldCppChunk>) {
+		return mapStreamChunks('koboldcpp/generate/stream', chunks, (chunk) => {
 			const { token, top_logprobs } = chunk;
+			if (token !== undefined && token !== null && typeof token !== 'string') {
+				throw new TypeError(`Expected token to be a string, got ${typeof token}`);
+			}
+			if (top_logprobs !== undefined && top_logprobs !== null && typeof top_logprobs !== 'object') {
+				throw new TypeError(`Expected top_logprobs to be an object, got ${typeof top_logprobs}`);
+			}
 
-			let rawProbsArr = Object.values(top_logprobs ?? {}).map(({ token: t, logprob }) => ({ tok_str: t, logprob }));
-				const res = applyTemperatureToProbs(rawProbsArr, token, options.temperature);
-				const probs = res.probs;
-				let prob = res.prob;
+			let rawProbsArr = Object.values(top_logprobs ?? {}).map((entry) => {
+				if (!entry || typeof entry !== 'object') {
+					throw new TypeError(`Expected top_logprobs entry to be an object, got ${entry === null ? 'null' : typeof entry}`);
+				}
+				return { tok_str: entry.token, logprob: entry.logprob };
+			});
+			const res = applyTemperatureToProbs(rawProbsArr, token, options.temperature);
+			const probs = res.probs;
+			let prob = res.prob;
 
-			yield {
+			return {
 				content: token,
 				...(probs.length > 0 ? {
 					prob: prob ?? -1,
@@ -111,11 +122,11 @@ export async function* koboldCppCompletion({ endpoint, endpointAPIKey, proxyEndp
 					}]
 				} : {})
 			};
-		}
+		});
 	}
 
 	if (options.stream) {
-		yield* yieldTokens(parseEventStream(res.body) as AsyncIterable<KoboldCppChunk>);
+		yield* yieldTokens(parseEventStream(res.body, 'koboldcpp/generate/stream') as AsyncIterable<KoboldCppChunk>);
 	} else {
 		const { results } = await res.json();
 		const probContent = results?.[0]?.logprobs?.content;

@@ -1,4 +1,4 @@
-import { parseEventStream, applyTemperatureToProbs } from './common';
+import { parseEventStream, mapStreamChunks, applyTemperatureToProbs } from './common';
 
 /**
  * The token count carried by a parsed token-count response, or the -1 "not this
@@ -342,16 +342,27 @@ export async function* openaiCompletion({ endpoint, endpointAPIKey, proxyEndpoin
 		throw new Error(`HTTP ${res.status}`);
 	}
 
-	async function* yieldTokens(chunks: AnyIterable<OpenaiStreamChunk>) {
-		for await (const chunk of chunks) {
+	function yieldTokens(chunks: AnyIterable<OpenaiStreamChunk>) {
+		return mapStreamChunks('openai/completions', chunks, (chunk) => {
+			if (chunk.choices !== undefined && !Array.isArray(chunk.choices)) {
+				throw new TypeError(`Expected choices to be an array, got ${typeof chunk.choices}`);
+			}
 			if (!chunk.choices || chunk.choices.length === 0) {
-				if (chunk.content) yield { content: chunk.content };
-				continue;
+				if (chunk.content !== undefined && chunk.content !== null && typeof chunk.content !== 'string') {
+					throw new TypeError(`Expected content to be a string, got ${typeof chunk.content}`);
+				}
+				return chunk.content ? { content: chunk.content } : null;
 			}
 
 			const choice = chunk.choices[0];
+			if (!choice || typeof choice !== 'object') {
+				throw new TypeError(`Expected choices[0] to be an object, got ${choice === null ? 'null' : typeof choice}`);
+			}
 			const text = choice.text;
-			if (!text) continue;
+			if (text !== undefined && text !== null && typeof text !== 'string') {
+				throw new TypeError(`Expected choices[0].text to be a string, got ${typeof text}`);
+			}
+			if (!text) return null;
 			const logprobsData = choice.logprobs;
 			let probs: ProbItem[] = [];
 			let prob: number | undefined;
@@ -361,6 +372,9 @@ export async function* openaiCompletion({ endpoint, endpointAPIKey, proxyEndpoin
 				rawProbsArr = logprobsData.content[0].top_logprobs.map(({ token, logprob }) => ({ tok_str: token, logprob }));
 			} else if (logprobsData?.top_logprobs?.[0]) {
 				const top_logprobs_obj = logprobsData.top_logprobs[0];
+				if (typeof top_logprobs_obj !== 'object' || Array.isArray(top_logprobs_obj)) {
+					throw new TypeError(`Expected logprobs.top_logprobs[0] to be an object, got ${Array.isArray(top_logprobs_obj) ? 'array' : typeof top_logprobs_obj}`);
+				}
 				rawProbsArr = Object.entries(top_logprobs_obj).map(([tok, logprob]) => ({ tok_str: tok, logprob }));
 			}
 
@@ -370,7 +384,7 @@ export async function* openaiCompletion({ endpoint, endpointAPIKey, proxyEndpoin
 				prob = res.prob;
 			}
 
-			yield {
+			return {
 				content: text,
 				...(probs.length > 0 ? {
 					prob: prob ?? -1,
@@ -380,11 +394,11 @@ export async function* openaiCompletion({ endpoint, endpointAPIKey, proxyEndpoin
 					}]
 				} : {})
 			};
-		}
+		});
 	}
 
 	if (options.stream) {
-		yield* yieldTokens(parseEventStream(res.body) as AsyncIterable<OpenaiStreamChunk>);
+		yield* yieldTokens(parseEventStream(res.body, 'openai/completions') as AsyncIterable<OpenaiStreamChunk>);
 	} else {
 		const { content, choices } = await res.json();
 		if (choices?.[0]?.logprobs?.tokens) {
@@ -495,20 +509,32 @@ export async function* openaiChatCompletion({ endpoint, endpointAPIKey, proxyEnd
 		throw new Error(`HTTP ${res.status}`);
 	}
 
-	async function* yieldTokens(chunks: AnyIterable<OpenaiChatChunk>) {
-		for await (const chunk of chunks) {
-			if (!chunk.choices || chunk.choices.length === 0) continue;
+	function yieldTokens(chunks: AnyIterable<OpenaiChatChunk>) {
+		return mapStreamChunks('openai/chat/completions', chunks, (chunk) => {
+			if (chunk.choices !== undefined && !Array.isArray(chunk.choices)) {
+				throw new TypeError(`Expected choices to be an array, got ${typeof chunk.choices}`);
+			}
+			if (!chunk.choices || chunk.choices.length === 0) return null;
 			const choice = chunk.choices[0];
+			if (!choice || typeof choice !== 'object') {
+				throw new TypeError(`Expected choices[0] to be an object, got ${choice === null ? 'null' : typeof choice}`);
+			}
+			if (choice.delta !== undefined && choice.delta !== null && typeof choice.delta !== 'object') {
+				throw new TypeError(`Expected choices[0].delta to be an object, got ${typeof choice.delta}`);
+			}
 			const token = choice.delta?.content || choice.text;
+			if (token !== undefined && token !== null && typeof token !== 'string') {
+				throw new TypeError(`Expected token content to be a string, got ${typeof token}`);
+			}
 			const top_logprobs = choice.logprobs?.content?.[0]?.top_logprobs ?? [];
-			if (!token) continue;
+			if (!token) return null;
 
 			let rawProbsArr = top_logprobs.map(({ token: t, logprob }) => ({ tok_str: t, logprob }));
 			const res = applyTemperatureToProbs(rawProbsArr, token, options.temperature);
 			const probs = res.probs;
 			let prob = res.prob;
 
-			yield {
+			return {
 				content: token,
 				...(probs.length > 0 ? {
 					prob: prob ?? -1,
@@ -518,11 +544,11 @@ export async function* openaiChatCompletion({ endpoint, endpointAPIKey, proxyEnd
 					}]
 				} : {})
 			};
-		}
+		});
 	}
 
 	if (options.stream) {
-		yield* yieldTokens(parseEventStream(res.body) as AsyncIterable<OpenaiChatChunk>);
+		yield* yieldTokens(parseEventStream(res.body, 'openai/chat/completions') as AsyncIterable<OpenaiChatChunk>);
 	} else {
 		const { choices } = await res.json();
 		const chunks = choices?.[0]?.logprobs?.content;

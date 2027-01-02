@@ -197,4 +197,22 @@ describe('deepseekCompletion', () => {
 
 		await expect(collect(deepseekCompletion({ endpoint }))).rejects.toThrow('bad');
 	});
+
+	it('logs detailed context in console when a streamed chunk is malformed', async () => {
+		const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+		const badChunk = { choices: 'not-an-array' };
+		fetchMock.mockResolvedValue(sse(badChunk));
+
+		await expect(collect(deepseekCompletion({ endpoint, stream: true }))).rejects.toThrow(TypeError);
+		expect(consoleError).toHaveBeenCalledWith(
+			'[stream] Failed to parse deepseek/completions chunk',
+			expect.objectContaining({
+				source: 'deepseek/completions',
+				chunkIndex: 0,
+				chunk: badChunk,
+				error: expect.any(TypeError),
+			}),
+		);
+		consoleError.mockRestore();
+	});
 });

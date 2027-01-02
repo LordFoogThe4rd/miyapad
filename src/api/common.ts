@@ -1,4 +1,5 @@
 import { API_LLAMA_CPP, API_KOBOLD_CPP, API_OPENAI_COMPAT, API_AI_HORDE, API_DEEPSEEK } from '../constants';
+import { isAbortError } from '../utils/errors';
 
 export function exportUrl(filename: string, url: string) {
 	var element = document.createElement('a');
@@ -34,66 +35,214 @@ export function normalizeEndpoint(endpoint: string, endpointAPI: number) {
 }
 
 // Function to parse text/event-stream data and yield JSON objects
-export async function* parseEventStream(eventStream: ReadableStream<Uint8Array> | null): AsyncGenerator<unknown, void, undefined> {
-	if (!eventStream)
+export async function* parseEventStream(eventStream: ReadableStream<Uint8Array> | null, source = 'stream'): AsyncGenerator<unknown, void, undefined> {
+	if (!eventStream) {
+		console.error('[stream] Missing response body stream', { source });
 		return;
+	}
 
 	let buf = '';
 	let ignoreNextLf = false;
+	let chunkIndex = 0;
+	let lineNumber = 0;
+	let eventIndex = 0;
+	let type: string | undefined;
+	let data: string | undefined;
+	let thrownStreamError: unknown;
 
-	for await (let chunk of (eventStream.pipeThrough(new TextDecoderStream() as ReadableWritablePair<string, Uint8Array>))) {
-		// A CRLF could be split between chunks, so if the last chunk ended in
-		// CR and this chunk started with LF, trim the LF
-		if (ignoreNextLf && /^\n/.test(chunk)) {
-			chunk = chunk.slice(1);
+	function* handleLine(line: string, atStreamEnd = false): Generator<unknown, boolean, undefined> {
+		lineNumber++;
+		const endFlag = atStreamEnd ? { atStreamEnd: true } : {};
+		if (!line) {
+			if (type?.toLowerCase() === 'error' && data === undefined) {
+				console.error('[stream] SSE error event', { source, chunkIndex, lineNumber, eventIndex, eventType: type, rawData: '' });
+			}
+			type = undefined;
+			data = undefined;
+			return false;
 		}
-		ignoreNextLf = /\r$/.test(chunk);
-
-		// Event streams must be parsed line-by-line (ending in CR, LF, or CRLF)
-		const lines = (buf + chunk).split(/\n|\r\n?/);
-		buf = lines.pop() ?? '';
-		let type, data;
-
-		for (const line of lines) {
-			if (!line) {
+		const { name, value } = /^(?<name>.*?)(?:: ?(?<value>.*))?$/s.exec(line)?.groups ?? {};
+		switch (name) {
+			case '': // SSE comment (e.g. `: keep-alive`)
+			case 'id':
+			case 'retry':
+				return false;
+			case 'event':
+				type = value ?? '';
+				return false;
+			case 'data':
+				data = data === undefined ? (value ?? '') : `${data}\n${value}`;
+				break;
+			default:
+				console.error('[stream] Unrecognized SSE line', {
+					source,
+					chunkIndex,
+					lineNumber,
+					eventIndex,
+					field: name,
+					rawLine: line,
+					...endFlag,
+				});
+				return false;
+		}
+		const eventType = type || 'message';
+		if (data && eventType.toLowerCase() === 'error') {
+			let parsed: unknown;
+			try { parsed = JSON.parse(data); } catch {}
+			console.error('[stream] SSE error event', {
+				source,
+				chunkIndex,
+				lineNumber,
+				eventIndex,
+				eventType,
+				rawLine: line,
+				rawData: data,
+				...(parsed !== undefined ? { parsed } : {}),
+				...endFlag,
+			});
+			type = undefined;
+			data = undefined;
+			return false;
+		}
+		// We only emit message-type events for now (and assume JSON)
+		if (data && eventType === 'message') {
+			if (data === '[DONE]') {
+				// This is a hack because we aren't following exactly the spec...
+				return true;
+			}
+			let json: unknown;
+			try {
+				json = JSON.parse(data);
+			} catch (e) {
+				console.error('[stream] Failed to parse SSE JSON payload', {
+					source,
+					chunkIndex,
+					lineNumber,
+					eventIndex,
+					eventType,
+					rawLine: line,
+					rawData: data,
+					...endFlag,
+					error: e,
+				});
+				return false;
+			}
+			if (json === null || typeof json !== 'object' || Array.isArray(json)) {
+				console.error('[stream] Unexpected non-object SSE JSON payload', {
+					source,
+					chunkIndex,
+					lineNumber,
+					eventIndex,
+					eventType,
+					rawLine: line,
+					rawData: data,
+					parsed: json,
+					...endFlag,
+				});
 				type = undefined;
 				data = undefined;
-				continue;
+				return false;
 			}
-			const { name, value } = /^(?<name>.*?)(?:: ?(?<value>.*))?$/s.exec(line)?.groups ?? {};
-			switch (name) {
-				case 'event':
-					type = (value ?? '');
-					break;
-				case 'data':
-					data = data === undefined ? (value ?? '') : `${data}\n${value}`;
-					break;
+			const payload = json as Record<string, unknown>;
+			if (payload.error) {
+				const errVal = payload.error;
+				const errMsg = typeof errVal === 'string'
+					? errVal
+					: (typeof (errVal as { message?: unknown }).message === 'string' && (errVal as { message: string }).message
+						? (errVal as { message: string }).message
+						: JSON.stringify(errVal));
+				console.error('[stream] Server error in SSE payload', {
+					source,
+					chunkIndex,
+					lineNumber,
+					eventIndex,
+					eventType,
+					rawLine: line,
+					rawData: data,
+					error: errVal,
+					payload,
+					...endFlag,
+				});
+				thrownStreamError = new Error(errMsg);
+				throw thrownStreamError;
 			}
-			// We only emit message-type events for now (and assume JSON)
-			if (data && (type || 'message') === 'message') {
-				if (data === '[DONE]') {
-					// This is a hack because we aren't following exactly the spec...
-					break;
-				}
-				let json;
-				try {
-					json = JSON.parse(data);
-				} catch (e) {
-					console.error('Failed to parse SSE data', data, e);
-					continue;
-				}
-				if (json.error?.message) {
-					throw new Error(json.error.message);
-				}
-				// Both Chrome and Firefox suck at debugging
-				// text/event-stream, so make it easier by logging events
-				if (window.logSSEEvents) {
-					console.log('event', json);
-				}
-				yield json;
-				type = undefined;
-				data = undefined;
+			// Both Chrome and Firefox suck at debugging
+			// text/event-stream, so make it easier by logging events
+			if (typeof window !== 'undefined' && window.logSSEEvents) {
+				console.log('event', payload);
 			}
+			eventIndex++;
+			yield payload;
+			type = undefined;
+			data = undefined;
+		}
+		return false;
+	}
+
+	try {
+		for await (let chunk of (eventStream.pipeThrough(new TextDecoderStream() as ReadableWritablePair<string, Uint8Array>))) {
+			chunkIndex++;
+			// A CRLF could be split between chunks, so if the last chunk ended in
+			// CR and this chunk started with LF, trim the LF
+			if (ignoreNextLf && /^\n/.test(chunk)) {
+				chunk = chunk.slice(1);
+			}
+			ignoreNextLf = /\r$/.test(chunk);
+
+			// Event streams must be parsed line-by-line (ending in CR, LF, or CRLF)
+			const lines = (buf + chunk).split(/\n|\r\n?/);
+			buf = lines.pop() ?? '';
+
+			for (const line of lines) {
+				if (yield* handleLine(line)) {
+					return;
+				}
+			}
+		}
+		if (buf) {
+			if (yield* handleLine(buf, true)) {
+				return;
+			}
+		}
+		if (type?.toLowerCase() === 'error' && data === undefined) {
+			console.error('[stream] SSE error event', { source, chunkIndex, lineNumber, eventIndex, eventType: type, rawData: '', atStreamEnd: true });
+		}
+	} catch (e) {
+		if (e !== thrownStreamError && !isAbortError(e)) {
+			console.error('[stream] Error reading event stream', {
+				source,
+				chunkIndex,
+				lineNumber,
+				eventIndex,
+				pendingType: type,
+				pendingData: data,
+				bufferedLine: buf,
+				error: e,
+			});
+		}
+		throw e;
+	}
+}
+
+export async function* mapStreamChunks<T>(
+	source: string,
+	chunks: AnyIterable<T>,
+	parseChunk: (chunk: T, chunkIndex: number) => CompletionChunk | null | undefined,
+): AsyncGenerator<CompletionChunk, void, unknown> {
+	let chunkIndex = 0;
+	for await (const chunk of chunks) {
+		const idx = chunkIndex++;
+		try {
+			const parsed = parseChunk(chunk, idx);
+			if (parsed) yield parsed;
+		} catch (e) {
+			console.error(`[stream] Failed to parse ${source} chunk`, {
+				source,
+				chunkIndex: idx,
+				chunk,
+				error: e,
+			});
+			throw e;
 		}
 	}
 }

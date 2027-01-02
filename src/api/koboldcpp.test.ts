@@ -182,6 +182,24 @@ describe('koboldcpp requests', () => {
 		await expect(collect(koboldCppCompletion({ endpoint: LOCAL }))).rejects.toThrow('HTTP 503');
 	});
 
+	it('logs detailed context in console when a streamed chunk is malformed', async () => {
+		const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+		const badChunk = { token: 'hi', top_logprobs: { a: null } };
+		fetchMock.mockResolvedValue(sse(badChunk));
+
+		await expect(collect(koboldCppCompletion({ endpoint: LOCAL, stream: true }))).rejects.toThrow(TypeError);
+		expect(consoleError).toHaveBeenCalledWith(
+			'[stream] Failed to parse koboldcpp/generate/stream chunk',
+			expect.objectContaining({
+				source: 'koboldcpp/generate/stream',
+				chunkIndex: 0,
+				chunk: badChunk,
+				error: expect.any(TypeError),
+			}),
+		);
+		consoleError.mockRestore();
+	});
+
 	it('aborts with /api/extra/abort, through the proxy when there is one', async () => {
 		fetchMock.mockResolvedValue(ok({}));
 

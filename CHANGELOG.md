@@ -9,6 +9,7 @@
 ### Changed
 
 - Moved editor action buttons (Preferences, Search & Replace, Markdown Mode, Take Screenshot) into a grouped toolbar rail on the left of the editor (top bar on narrow screens)
+- Generation stream parsing errors now log full details (provider, chunk/line index, raw line or chunk, and error) to the browser console
 
 ### Fixed
 

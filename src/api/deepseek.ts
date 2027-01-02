@@ -1,4 +1,4 @@
-import { parseEventStream, applyTemperatureToProbs } from './common';
+import { parseEventStream, mapStreamChunks, applyTemperatureToProbs } from './common';
 
 export async function deepseekModels({ endpoint, endpointAPIKey, proxyEndpoint, signal }: ApiProviderParams) {
   const finalEndpoint = proxyEndpoint ?? endpoint;
@@ -76,12 +76,24 @@ export async function* deepseekChatCompletion({ endpoint, endpointAPIKey, proxyE
     }>;
   }
 
-  async function* yieldTokens(chunks: AnyIterable<DeepseekChatChunk>) {
-    for await (const chunk of chunks) {
-      if (!chunk.choices || chunk.choices.length === 0) continue;
+  function yieldTokens(chunks: AnyIterable<DeepseekChatChunk>) {
+    return mapStreamChunks('deepseek/chat/completions', chunks, (chunk) => {
+      if (chunk.choices !== undefined && !Array.isArray(chunk.choices)) {
+        throw new TypeError(`Expected choices to be an array, got ${typeof chunk.choices}`);
+      }
+      if (!chunk.choices || chunk.choices.length === 0) return null;
       const choice = chunk.choices[0];
+      if (!choice || typeof choice !== 'object') {
+        throw new TypeError(`Expected choices[0] to be an object, got ${choice === null ? 'null' : typeof choice}`);
+      }
+      if (choice.delta !== undefined && choice.delta !== null && typeof choice.delta !== 'object') {
+        throw new TypeError(`Expected choices[0].delta to be an object, got ${typeof choice.delta}`);
+      }
       const token = choice.delta?.content || choice.text;
-      if (!token) continue;
+      if (token !== undefined && token !== null && typeof token !== 'string') {
+        throw new TypeError(`Expected token content to be a string, got ${typeof token}`);
+      }
+      if (!token) return null;
 
       const topLogprobs = choice.logprobs?.content?.[0]?.top_logprobs;
       let probs: ProbItem[] = [];
@@ -93,15 +105,15 @@ export async function* deepseekChatCompletion({ endpoint, endpointAPIKey, proxyE
         prob = res.prob;
       }
 
-      yield {
+      return {
         content: token,
         ...(probs.length > 0 ? { prob: prob ?? -1, completion_probabilities: [{ content: token, probs }] } : {}),
       };
-    }
+    });
   }
 
   if (opts.stream) {
-    yield* yieldTokens(parseEventStream(res.body) as AsyncIterable<DeepseekChatChunk>);
+    yield* yieldTokens(parseEventStream(res.body, 'deepseek/chat/completions') as AsyncIterable<DeepseekChatChunk>);
   } else {
     const { choices } = await res.json();
     if (choices?.[0]?.message?.content) {
@@ -145,12 +157,21 @@ export async function* deepseekCompletion({ endpoint, endpointAPIKey, proxyEndpo
     }>;
   }
 
-  async function* yieldTokens(chunks: AnyIterable<DeepseekCompletionChunk>) {
-    for await (const chunk of chunks) {
-      if (!chunk.choices || chunk.choices.length === 0) continue;
+  function yieldTokens(chunks: AnyIterable<DeepseekCompletionChunk>) {
+    return mapStreamChunks('deepseek/completions', chunks, (chunk) => {
+      if (chunk.choices !== undefined && !Array.isArray(chunk.choices)) {
+        throw new TypeError(`Expected choices to be an array, got ${typeof chunk.choices}`);
+      }
+      if (!chunk.choices || chunk.choices.length === 0) return null;
       const choice = chunk.choices[0];
+      if (!choice || typeof choice !== 'object') {
+        throw new TypeError(`Expected choices[0] to be an object, got ${choice === null ? 'null' : typeof choice}`);
+      }
       const text = choice.text;
-      if (!text) continue;
+      if (text !== undefined && text !== null && typeof text !== 'string') {
+        throw new TypeError(`Expected choices[0].text to be a string, got ${typeof text}`);
+      }
+      if (!text) return null;
 
       const logprobsData = choice.logprobs;
       let probs: ProbItem[] = [];
@@ -161,6 +182,9 @@ export async function* deepseekCompletion({ endpoint, endpointAPIKey, proxyEndpo
         rawProbsArr = logprobsData.content[0].top_logprobs.map(({ token, logprob }) => ({ tok_str: token, logprob }));
       } else if (logprobsData?.top_logprobs?.[0]) {
         const top_logprobs_obj = logprobsData.top_logprobs[0];
+        if (typeof top_logprobs_obj !== 'object' || Array.isArray(top_logprobs_obj)) {
+          throw new TypeError(`Expected logprobs.top_logprobs[0] to be an object, got ${Array.isArray(top_logprobs_obj) ? 'array' : typeof top_logprobs_obj}`);
+        }
         rawProbsArr = Object.entries(top_logprobs_obj).map(([tok, logprob]) => ({ tok_str: tok, logprob }));
       }
 
@@ -170,15 +194,15 @@ export async function* deepseekCompletion({ endpoint, endpointAPIKey, proxyEndpo
         prob = res.prob;
       }
 
-      yield {
+      return {
         content: text,
         ...(probs.length > 0 ? { prob: prob ?? -1, completion_probabilities: [{ content: text, probs }] } : {}),
       };
-    }
+    });
   }
 
   if (opts.stream) {
-    yield* yieldTokens(parseEventStream(res.body) as AsyncIterable<DeepseekCompletionChunk>);
+    yield* yieldTokens(parseEventStream(res.body, 'deepseek/completions') as AsyncIterable<DeepseekCompletionChunk>);
   } else {
     const data = await res.json();
     if (data.choices?.[0]?.text) {

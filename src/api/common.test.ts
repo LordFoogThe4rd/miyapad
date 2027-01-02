@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { normalizeEndpoint, parseEventStream, applyTemperatureToProbs, buildLogitBiasParam } from './common';
+import { normalizeEndpoint, parseEventStream, mapStreamChunks, applyTemperatureToProbs, buildLogitBiasParam } from './common';
 import { API_OPENAI_COMPAT, API_KOBOLD_CPP, API_AI_HORDE, API_LLAMA_CPP, API_DEEPSEEK } from '../constants';
 
 describe('normalizeEndpoint', () => {
@@ -113,8 +113,13 @@ describe('parseEventStream', () => {
 		vi.restoreAllMocks();
 	});
 
-	it('yields nothing for a null stream', async () => {
-		expect(await collect(parseEventStream(null))).toEqual([]);
+	it('yields nothing and logs an error for a null stream', async () => {
+		const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+		expect(await collect(parseEventStream(null, 'test/source'))).toEqual([]);
+		expect(consoleError).toHaveBeenCalledWith(
+			expect.stringContaining('Missing response body stream'),
+			expect.objectContaining({ source: 'test/source' }),
+		);
 	});
 
 	it('parses each data line as its own JSON event', async () => {
@@ -157,18 +162,195 @@ describe('parseEventStream', () => {
 		expect(events).toEqual([{ content: 'a' }]);
 	});
 
-	it('throws when the payload carries an error message', async () => {
-		await expect(collect(parseEventStream(streamOf('data: {"error":{"message":"boom"}}\n\n'))))
+	it('throws and logs full error details when the payload carries an error', async () => {
+		const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+		await expect(collect(parseEventStream(streamOf('data: {"error":{"message":"boom","code":500}}\n\n'), 'openai/completions')))
 			.rejects.toThrow('boom');
+		expect(consoleError).toHaveBeenCalledWith(
+			expect.stringContaining('Server error in SSE payload'),
+			expect.objectContaining({
+				source: 'openai/completions',
+				lineNumber: 1,
+				rawData: '{"error":{"message":"boom","code":500}}',
+				error: { message: 'boom', code: 500 },
+				payload: { error: { message: 'boom', code: 500 } },
+			}),
+		);
+
+		consoleError.mockClear();
+		await expect(collect(parseEventStream(streamOf('data: {"error":"rate limited"}\n\n'))))
+			.rejects.toThrow('rate limited');
+		expect(consoleError).toHaveBeenCalledTimes(1);
+
+		consoleError.mockClear();
+		await expect(collect(parseEventStream(streamOf('data: {"error":{"code":503}}\n\n'))))
+			.rejects.toThrow('{"code":503}');
+		expect(consoleError).toHaveBeenCalledTimes(1);
 	});
 
-	it('skips a malformed payload instead of aborting the stream', async () => {
+	it('skips a malformed payload instead of aborting the stream and logs full details', async () => {
 		const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
 		const events = await collect(parseEventStream(streamOf(
 			'data: not json\n\ndata: {"content":"after"}\n\n'
-		)));
+		), 'openai/chat/completions'));
 		expect(events).toEqual([{ content: 'after' }]);
-		expect(consoleError).toHaveBeenCalled();
+		expect(consoleError).toHaveBeenCalledWith(
+			expect.stringContaining('Failed to parse SSE JSON payload'),
+			expect.objectContaining({
+				source: 'openai/chat/completions',
+				chunkIndex: 1,
+				lineNumber: 1,
+				eventIndex: 0,
+				eventType: 'message',
+				rawLine: 'data: not json',
+				rawData: 'not json',
+				error: expect.any(SyntaxError),
+			}),
+		);
+	});
+
+	it('logs truncated trailing JSON when the stream closes without a trailing newline', async () => {
+		const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+		const events = await collect(parseEventStream(streamOf(
+			'data: {"content":"ok"}\n\ndata: {"content":"cut'
+		), 'llamacpp/completion'));
+		expect(events).toEqual([{ content: 'ok' }]);
+		expect(consoleError).toHaveBeenCalledWith(
+			expect.stringContaining('Failed to parse SSE JSON payload'),
+			expect.objectContaining({
+				source: 'llamacpp/completion',
+				rawLine: 'data: {"content":"cut',
+				rawData: '{"content":"cut',
+				atStreamEnd: true,
+				error: expect.any(SyntaxError),
+			}),
+		);
+	});
+
+	it('parses a complete final data line even without a trailing newline', async () => {
+		const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+		const events = await collect(parseEventStream(streamOf('data: {"content":"last"}')));
+		expect(events).toEqual([{ content: 'last' }]);
+		expect(consoleError).not.toHaveBeenCalled();
+	});
+
+	it('logs unrecognized non-SSE lines and ignores valid SSE comments, id, and retry fields', async () => {
+		const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+		const events = await collect(parseEventStream(streamOf(
+			': keep-alive\nid: 1\nretry: 1000\n{"detail":"not sse"}\ndata: {"content":"ok"}\n\n'
+		), 'openai/completions'));
+		expect(events).toEqual([{ content: 'ok' }]);
+		expect(consoleError).toHaveBeenCalledTimes(1);
+		expect(consoleError).toHaveBeenCalledWith(
+			expect.stringContaining('Unrecognized SSE line'),
+			expect.objectContaining({
+				source: 'openai/completions',
+				lineNumber: 4,
+				rawLine: '{"detail":"not sse"}',
+			}),
+		);
+	});
+
+	it('logs SSE error events including when split across chunks', async () => {
+		const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+		const events = await collect(parseEventStream(streamOf(
+			'event: error\n',
+			'data: {"message":"overloaded"}\n\ndata: {"content":"ok"}\n\n'
+		), 'deepseek/chat/completions'));
+		expect(events).toEqual([{ content: 'ok' }]);
+		expect(consoleError).toHaveBeenCalledWith(
+			expect.stringContaining('SSE error event'),
+			expect.objectContaining({
+				source: 'deepseek/chat/completions',
+				eventType: 'error',
+				rawData: '{"message":"overloaded"}',
+				parsed: { message: 'overloaded' },
+			}),
+		);
+	});
+
+	it('logs and skips non-object JSON payloads instead of throwing', async () => {
+		const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+		const events = await collect(parseEventStream(streamOf(
+			'data: null\n\ndata: 42\n\ndata: [1,2]\n\ndata: {"content":"ok"}\n\n'
+		)));
+		expect(events).toEqual([{ content: 'ok' }]);
+		expect(consoleError).toHaveBeenCalledTimes(3);
+		expect(consoleError).toHaveBeenNthCalledWith(
+			1,
+			expect.stringContaining('Unexpected non-object SSE JSON payload'),
+			expect.objectContaining({ rawData: 'null', parsed: null }),
+		);
+	});
+
+	it('logs stream read errors with parser state and skips logging AbortError', async () => {
+		const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+		const encoder = new TextEncoder();
+		const failingStream = new ReadableStream<Uint8Array>({
+			start(controller) {
+				controller.enqueue(encoder.encode('data: {"content":"a"}\n\ndata: {"partial'));
+			},
+			pull(controller) {
+				controller.error(new TypeError('connection reset'));
+			},
+		});
+
+		await expect(collect(parseEventStream(failingStream, 'openai/completions')))
+			.rejects.toThrow('connection reset');
+		expect(consoleError).toHaveBeenCalledWith(
+			expect.stringContaining('Error reading event stream'),
+			expect.objectContaining({
+				source: 'openai/completions',
+				chunkIndex: 1,
+				eventIndex: 1,
+				bufferedLine: 'data: {"partial',
+				error: expect.any(TypeError),
+			}),
+		);
+
+		consoleError.mockClear();
+		const abortedStream = new ReadableStream<Uint8Array>({
+			pull(controller) {
+				controller.error(new DOMException('aborted', 'AbortError'));
+			},
+		});
+		await expect(collect(parseEventStream(abortedStream))).rejects.toThrow('aborted');
+		expect(consoleError).not.toHaveBeenCalled();
+	});
+});
+
+describe('mapStreamChunks', () => {
+	afterEach(() => {
+		vi.restoreAllMocks();
+	});
+
+	it('logs detailed chunk context when parseChunk throws and does not double-log upstream errors', async () => {
+		const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+		const badChunk = { choices: [null] };
+
+		await expect(collect(mapStreamChunks('openai/completions', [{ ok: true }, badChunk], (chunk) => {
+			if ('choices' in chunk) throw new TypeError('bad choice');
+			return { content: 'a' };
+		}))).rejects.toThrow('bad choice');
+
+		expect(consoleError).toHaveBeenCalledTimes(1);
+		expect(consoleError).toHaveBeenCalledWith(
+			'[stream] Failed to parse openai/completions chunk',
+			expect.objectContaining({
+				source: 'openai/completions',
+				chunkIndex: 1,
+				chunk: badChunk,
+				error: expect.any(TypeError),
+			}),
+		);
+
+		consoleError.mockClear();
+		async function* failingUpstream() {
+			throw new Error('upstream boom');
+		}
+		await expect(collect(mapStreamChunks('openai/completions', failingUpstream(), () => null)))
+			.rejects.toThrow('upstream boom');
+		expect(consoleError).not.toHaveBeenCalled();
 	});
 });
 

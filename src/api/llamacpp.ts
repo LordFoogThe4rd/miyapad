@@ -1,4 +1,4 @@
-import { parseEventStream, applyTemperatureToProbs } from './common';
+import { parseEventStream, mapStreamChunks, applyTemperatureToProbs } from './common';
 
 export async function llamaCppTokenCount({ endpoint, endpointAPIKey, proxyEndpoint, signal, ...options }: TokenCounterParams) {
 	const res = await fetch(`${proxyEndpoint ?? endpoint}/tokenize`, {
@@ -92,10 +92,16 @@ export async function* llamaCppCompletion({ endpoint, endpointAPIKey, proxyEndpo
 		}>;
 	}
 
-	async function* yieldTokens(chunks: AnyIterable<LLamaCppChunk>) {
-		for await (const chunk of chunks) {
+	function yieldTokens(chunks: AnyIterable<LLamaCppChunk>) {
+		return mapStreamChunks('llamacpp/completion', chunks, (chunk) => {
 			const token = chunk.content || chunk.token;
-			if (!token) continue;
+			if (token !== undefined && token !== null && typeof token !== 'string') {
+				throw new TypeError(`Expected token content to be a string, got ${typeof token}`);
+			}
+			if (!token) return null;
+			if (chunk.completion_probabilities !== undefined && !Array.isArray(chunk.completion_probabilities)) {
+				throw new TypeError(`Expected completion_probabilities to be an array, got ${typeof chunk.completion_probabilities}`);
+			}
 			const choice = chunk.completion_probabilities?.[0];
 
 			let prob;
@@ -106,18 +112,22 @@ export async function* llamaCppCompletion({ endpoint, endpointAPIKey, proxyEndpo
 					return { tok_str: t, prob: p };
 				});
 			} else {  // post_sampling_probs: false
-					let rawProbsArr: ProbItem[] = [];
+				let rawProbsArr: ProbItem[] = [];
 				if (choice?.probs) {
-						rawProbsArr = choice.probs.map((p) => ({ tok_str: p.tok_str, prob: p.prob }));
+					rawProbsArr = choice.probs.map((p) => ({ tok_str: p.tok_str, prob: p.prob }));
 				} else {
-						rawProbsArr = Object.values(choice?.top_logprobs || chunk.top_logprobs || {} as Record<string, LogprobToken>).map(({ token: t, logprob }) => ({ tok_str: t, logprob }));
+					const topLogprobs = choice?.top_logprobs || chunk.top_logprobs;
+					if (topLogprobs !== undefined && (typeof topLogprobs !== 'object' || topLogprobs === null)) {
+						throw new TypeError(`Expected top_logprobs to be an object, got ${typeof topLogprobs}`);
+					}
+					rawProbsArr = Object.values(topLogprobs || {} as Record<string, LogprobToken>).map(({ token: t, logprob }) => ({ tok_str: t, logprob }));
 				}
-					const res = applyTemperatureToProbs(rawProbsArr, token, options.temperature);
-					probs = res.probs;
-					prob = res.prob;
+				const res = applyTemperatureToProbs(rawProbsArr, token, options.temperature);
+				probs = res.probs;
+				prob = res.prob;
 			}
 
-			yield {
+			return {
 				content: token,
 				...(probs.length > 0 ? {
 					prob: prob ?? -1,
@@ -127,11 +137,11 @@ export async function* llamaCppCompletion({ endpoint, endpointAPIKey, proxyEndpo
 					}]
 				} : {})
 			};
-		}
+		});
 	}
 
 	if (options.stream) {
-		yield* yieldTokens(parseEventStream(res.body) as AsyncIterable<LLamaCppChunk>);
+		yield* yieldTokens(parseEventStream(res.body, 'llamacpp/completion') as AsyncIterable<LLamaCppChunk>);
 	} else {
 		const data = await res.json();
 		const { completion_probabilities = [] } = data;

@@ -151,4 +151,22 @@ describe('llamaCppCompletion', () => {
 
 		await expect(collect(llamaCppCompletion({ endpoint }))).rejects.toThrow('HTTP 503');
 	});
+
+	it('logs detailed context in console when a streamed chunk is malformed', async () => {
+		const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+		const badChunk = { content: 'hi', completion_probabilities: 'bad' };
+		fetchMock.mockResolvedValue(sse(badChunk));
+
+		await expect(collect(llamaCppCompletion({ endpoint, stream: true }))).rejects.toThrow(TypeError);
+		expect(consoleError).toHaveBeenCalledWith(
+			'[stream] Failed to parse llamacpp/completion chunk',
+			expect.objectContaining({
+				source: 'llamacpp/completion',
+				chunkIndex: 0,
+				chunk: badChunk,
+				error: expect.any(TypeError),
+			}),
+		);
+		consoleError.mockRestore();
+	});
 });

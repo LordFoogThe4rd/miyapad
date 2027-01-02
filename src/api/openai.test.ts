@@ -391,6 +391,24 @@ describe('openaiCompletion', () => {
 
 		await expect(collect(openaiCompletion({ endpoint, stream: true }))).resolves.toEqual([{ content: 'raw' }]);
 	});
+
+	it('logs detailed context in console when a streamed completion chunk is malformed', async () => {
+		const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+		const badChunk = { choices: [null] };
+		fetchMock.mockResolvedValue(sse(badChunk));
+
+		await expect(collect(openaiCompletion({ endpoint, stream: true }))).rejects.toThrow(TypeError);
+		expect(consoleError).toHaveBeenCalledWith(
+			'[stream] Failed to parse openai/completions chunk',
+			expect.objectContaining({
+				source: 'openai/completions',
+				chunkIndex: 0,
+				chunk: badChunk,
+				error: expect.any(TypeError),
+			}),
+		);
+		consoleError.mockRestore();
+	});
 });
 
 describe('openaiChatCompletion', () => {
@@ -455,6 +473,24 @@ describe('openaiChatCompletion', () => {
 		fetchMock.mockResolvedValue(ok({ choices: [] }));
 
 		await expect(collect(openaiChatCompletion({ endpoint }))).resolves.toEqual([]);
+	});
+
+	it('logs detailed context in console when a streamed chat chunk is malformed', async () => {
+		const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+		const badChunk = { choices: [{ delta: { content: 'hi' }, logprobs: { content: [{ top_logprobs: 'bad' }] } }] };
+		fetchMock.mockResolvedValue(sse(badChunk));
+
+		await expect(collect(openaiChatCompletion({ endpoint, stream: true }))).rejects.toThrow(TypeError);
+		expect(consoleError).toHaveBeenCalledWith(
+			'[stream] Failed to parse openai/chat/completions chunk',
+			expect.objectContaining({
+				source: 'openai/chat/completions',
+				chunkIndex: 0,
+				chunk: badChunk,
+				error: expect.any(TypeError),
+			}),
+		);
+		consoleError.mockRestore();
 	});
 });
 
